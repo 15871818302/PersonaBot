@@ -1,90 +1,140 @@
 import { createHash } from 'node:crypto'
+import { PublicError } from './public-error'
 
-const defaultEndpoints = {
-  WEATHER_GEOCODING_URL: 'https://geocoding-api.open-meteo.com/v1/search',
-  WEATHER_FORECAST_URL: 'https://api.open-meteo.com/v1/forecast',
-  KUAIDI100_QUERY_URL: 'https://poll.kuaidi100.com/poll/query.do',
-}
+const defaultUapiBaseUrl = 'https://uapis.cn'
+const maxJsonBytes = 256 * 1024
+const maxGifBytes = 2 * 1024 * 1024
 
-export function queryEndpoint(name: keyof typeof defaultEndpoints) {
-  const url = new URL(process.env[name]?.trim() || defaultEndpoints[name])
-  if (url.protocol !== 'https:') throw new Error('query endpoint requires HTTPS')
-  return url
-}
-
-const maxResponseBytes = 256 * 1024
-
-async function requestJson(url: URL | string, options: RequestInit = {}) {
-  const timeout = AbortSignal.timeout(8000)
-  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
-  const response = await fetch(url, { ...options, redirect: 'error', signal })
-  if (!response.ok || !response.body) {
-    await response.body?.cancel()
-    throw new Error('provider unavailable')
+function uapiBaseUrl(): string {
+  const raw = process.env.UAPI_BASE_URL?.trim() || defaultUapiBaseUrl
+  if (!URL.canParse(raw)) throw new PublicError('噗哟～UAPI 接口地址格式不对，请让主人检查一下配置！')
+  const url = new URL(raw)
+  if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(raw)) {
+    throw new PublicError('噗哟～UAPI 接口地址只支持安全的 HTTPS，不能带账号参数哦！')
   }
+  return url.href.replace(/\/+$/, '')
+}
 
-  const chunks: Uint8Array[] = []
+function uapiKey(): string {
+  const key = process.env.UAPI_API_KEY?.trim()
+  if (!key) throw new PublicError('噗哟～星星工具箱的 UAPI 密钥还没配好呢，快找机器人主人填进环境配置吧！')
+  return key
+}
+
+async function readStreamBytes(response: Response, maxBytes: number, overflowMessage: string): Promise<Buffer> {
+  if (!response.body) throw new Error('empty response body')
+  const chunks: Buffer[] = []
   let length = 0
   const reader = response.body.getReader()
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    length += value.length
-    if (length > maxResponseBytes) {
-      await reader.cancel()
-      throw new Error('provider response too large')
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.byteLength
+      if (length > maxBytes) {
+        await reader.cancel()
+        throw new PublicError(overflowMessage)
+      }
+      chunks.push(Buffer.from(value))
     }
-    chunks.push(value)
+    return Buffer.concat(chunks, length)
+  } finally {
+    reader.releaseLock()
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-const weatherCodes: Record<number, string> = {
-  0: '晴', 1: '大部晴朗', 2: '多云', 3: '阴', 45: '雾', 48: '雾凇',
-  51: '小毛毛雨', 53: '毛毛雨', 55: '较强毛毛雨', 56: '轻微冻毛毛雨', 57: '较强冻毛毛雨',
-  61: '小雨', 63: '中雨', 65: '大雨', 66: '小冻雨', 67: '大冻雨',
-  71: '小雪', 73: '中雪', 75: '大雪', 77: '米雪',
-  80: '小阵雨', 81: '中阵雨', 82: '强阵雨', 85: '小阵雪', 86: '强阵雪',
-  95: '雷暴', 96: '雷暴伴小冰雹', 99: '雷暴伴大冰雹',
+class UapiStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`UAPI HTTP ${status}`)
+  }
 }
 
-const placeName = /^[\p{Script=Han}a-zA-Z· -]{1,48}$/u
-const weatherFailure = '天气服务暂时不可用，请稍后重试。'
-
-function inRange(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && value >= min && value <= max
+async function fetchUapi(
+  path: string,
+  params: Record<string, string | undefined>,
+  maxBytes: number,
+  timeoutMs = 10_000,
+  options: { method?: 'GET' | 'POST', body?: FormData, accept?: string } = {},
+): Promise<{ contentType: string, bytes: Buffer }> {
+  const url = new URL(uapiBaseUrl() + path)
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') url.searchParams.set(key, value)
+  }
+  const key = uapiKey()
+  const response = await fetch(url, {
+    method: options.method ?? 'GET',
+    headers: { Authorization: `Bearer ${key}`, Accept: options.accept ?? '*/*' },
+    body: options.body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new UapiStatusError(response.status)
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase()
+  const bytes = await readStreamBytes(response, maxBytes, '噗哟～那边塞过来太多数据啦，卡比一口吞不下，已经帮你拒收咯！')
+  return { contentType, bytes }
 }
+
+async function uapiJson(path: string, params: Record<string, string | undefined>, timeoutMs = 10_000): Promise<any> {
+  const { bytes } = await fetchUapi(path, params, maxJsonBytes, timeoutMs)
+  return JSON.parse(bytes.toString('utf8'))
+}
+
+function safeHttpsUrl(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 512) return ''
+  if (!URL.canParse(value)) return ''
+  const parsed = new URL(value)
+  return parsed.protocol === 'https:' ? parsed.href : ''
+}
+
+function cleanText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, maxLen)
+}
+
+function formatNumber(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, '')
+}
+
+const weatherFailure = '噗哟～气象台的小星星暂时打盹啦，过会儿再试试看！'
 
 export async function weather(city: string): Promise<string> {
-  if (typeof city !== 'string' || city.length > 48 || !/^[\p{Script=Han}a-zA-Z][\p{Script=Han}a-zA-Z· -]{1,39}$/u.test(city.trim())) {
-    return '请输入城市名称，例如「天气 杭州」。'
+  const trimmed = typeof city === 'string' ? city.trim() : ''
+  if (!trimmed || trimmed.length > 48 || !/^[\p{Script=Han}a-zA-Z0-9· -]{1,48}$/u.test(trimmed)) {
+    return '噗哟？要查哪座城市的天气呀？试试输入 /weather 杭州 或 /天气 北京 吧～'
   }
-  const name = city.trim().replace(/^(.{2,})市$/u, '$1')
+  const queryCity = trimmed.replace(/^([\p{Script=Han}]{2,})市$/u, '$1')
   try {
-    const search = queryEndpoint('WEATHER_GEOCODING_URL')
-    for (const [key, value] of Object.entries({ name, count: '1', language: 'zh', countryCode: 'CN' })) {
-      search.searchParams.set(key, value)
+    const data = await uapiJson('/api/v1/misc/weather', { city: queryCity, lang: 'zh' })
+    const condition = cleanText(data?.weather, 40)
+    if (!condition || typeof data?.temperature !== 'number' || !Number.isFinite(data.temperature)) {
+      return weatherFailure
     }
-    const places = await requestJson(search)
-    const place = places.results?.[0]
-    if (!place) return '未找到这个城市，请尝试城市简称或拼音。'
-    if (place.country_code !== 'CN' || typeof place.name !== 'string' || !placeName.test(place.name)
-      || !inRange(place.latitude, -90, 90) || !inRange(place.longitude, -180, 180)) return weatherFailure
-
-    const forecast = queryEndpoint('WEATHER_FORECAST_URL')
-    for (const [key, value] of Object.entries({
-      latitude: String(place.latitude), longitude: String(place.longitude), timezone: 'Asia/Shanghai',
-      current: 'temperature_2m,relative_humidity_2m,weather_code',
-    })) forecast.searchParams.set(key, value)
-    const { current } = await requestJson(forecast)
-    if (!current || !inRange(current.temperature_2m, -100, 80) || !inRange(current.relative_humidity_2m, 0, 100)
-      || !Number.isInteger(current.weather_code) || typeof current.time !== 'string'
-      || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(current.time)) return weatherFailure
-    const region = typeof place.admin1 === 'string' && placeName.test(place.admin1) && place.admin1 !== place.name
-      ? `（${place.admin1}）` : ''
-    const condition = weatherCodes[current.weather_code] || '天气现象未知'
-    return `我帮你看过啦！${place.name}${region}现在${condition}，气温 ${current.temperature_2m}°C，相对湿度 ${current.relative_humidity_2m}%。\n北京时间 ${current.time.replace('T', ' ')} · Open-Meteo / GeoNames`
-  } catch {
+    const parts = [cleanText(data.province, 24), cleanText(data.city, 24), cleanText(data.district, 24)].filter(Boolean)
+    const deduped: string[] = []
+    for (const part of parts) {
+      if (!deduped.some(prev => prev === part || prev.startsWith(part) || part.startsWith(prev))) {
+        deduped.push(part)
+      } else if (deduped.length && part.length > deduped[deduped.length - 1].length) {
+        deduped[deduped.length - 1] = part
+      }
+    }
+    const place = deduped.join('·') || queryCity
+    const humidity = typeof data.humidity === 'number' && Number.isFinite(data.humidity)
+      ? `，湿度 ${formatNumber(data.humidity)}%` : ''
+    const windDir = cleanText(data.wind_direction, 16)
+    const windPower = cleanText(data.wind_power, 16)
+    const wind = windDir ? `，${windDir}${windPower ? ' ' + windPower : ''}` : ''
+    const reportTime = cleanText(data.report_time, 32)
+    const timeLine = reportTime ? `\n观测时间 ${reportTime}` : ''
+    return `噗哟！卡比踩着飞行之星帮你看回来啦～★\n${place}现在「${condition}」，气温 ${formatNumber(data.temperature)}°C${humidity}${wind}${timeLine}`
+  } catch (error) {
+    if (error instanceof PublicError) return error.message
+    if (error instanceof UapiStatusError && error.status === 404) {
+      return '噗哟……没在星图上找到这座城市呢，换个城市名试试吧！'
+    }
     return weatherFailure
   }
 }
@@ -93,59 +143,288 @@ const carriers = new Map(Object.entries({
   '圆通': 'yuantong', '圆通速递': 'yuantong', '申通': 'shentong', '申通快递': 'shentong',
   '韵达': 'yunda', '韵达快递': 'yunda', '京东': 'jd', '京东物流': 'jd',
   '德邦': 'debangkuaidi', '德邦快递': 'debangkuaidi', '德邦物流': 'debangwuliu',
-  '邮政快递包裹': 'youzhengguonei', '极兔': 'jtexpress', '极兔速递': 'jtexpress',
+  '邮政': 'youzhengguonei', '邮政快递包裹': 'youzhengguonei', '极兔': 'jtexpress', '极兔速递': 'jtexpress',
   '顺丰': 'shunfeng', '顺丰速运': 'shunfeng', '顺丰快运': 'shunfengkuaiyun',
   '中通': 'zhongtong', '中通快递': 'zhongtong',
 }))
 const needsPhone = new Set(['shunfeng', 'shunfengkuaiyun', 'zhongtong'])
-const shipmentStates: Record<number, string> = {
-  0: '在途', 1: '揽收', 2: '运输异常', 3: '签收', 4: '退签', 5: '派件中', 6: '退回',
-  7: '转投', 8: '清关', 10: '待清关', 11: '清关中', 12: '已清关', 13: '清关异常', 14: '拒签',
-}
 const recentShipments = new Map<string, { expires: number, result: Promise<string> }>()
-const trackingFailure = '快递查询暂时不可用，请核对快递公司和单号，半小时后重试。'
+const trackingFailure = '噗哟～小包裹那边信号有点飘，核对好单号过会儿再来查吧！'
 
-async function queryShipment(com: string, num: string, customer: string, key: string): Promise<string> {
+async function queryShipment(com: string | undefined, num: string): Promise<string> {
   try {
-    const param = JSON.stringify({ com, num, show: '0', order: 'desc', lang: 'zh' })
-    const sign = createHash('md5').update(param + key + customer).digest('hex').toUpperCase()
-    const data = await requestJson(queryEndpoint('KUAIDI100_QUERY_URL'), {
-      method: 'POST', body: new URLSearchParams({ customer, sign, param }),
+    const data = await uapiJson('/api/v1/misc/tracking/query', {
+      tracking_number: num,
+      ...(com && { carrier_code: com }),
     })
-    if (String(data.status) !== '200' || data.com !== com || typeof data.nu !== 'string'
-      || data.nu.toUpperCase() !== num || !Array.isArray(data.data)) return trackingFailure
-    if (!data.data.length) return '我看了一眼，尾号 ' + num.slice(-4) + ' 的包裹还没有物流记录。过会儿再来找我看看吧。'
-    if (typeof data.state !== 'string' && typeof data.state !== 'number') return trackingFailure
-    const status = Object.hasOwn(shipmentStates, data.state) ? shipmentStates[data.state] : '状态待更新'
-    const time = data.data[0]?.ftime
-    const suffix = typeof time === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time) ? `\n最新记录 ${time}` : ''
-    return `我帮你看了尾号 ${num.slice(-4)} 的包裹，物流上写的是「${status}」。${suffix}`
-  } catch {
+    if (typeof data?.tracking_number !== 'string' || data.tracking_number.toUpperCase() !== num
+      || typeof data?.status !== 'string' || !Array.isArray(data?.tracks)) {
+      return trackingFailure
+    }
+    const status = cleanText(data.status, 24) || '状态待更新'
+    const carrierName = cleanText(data.carrier_name, 24)
+    const carrierTag = carrierName ? `（${carrierName}）` : ''
+    const tail = num.slice(-4)
+    if (!data.tracks.length && (data.status_code === 'pending' || data.status_code === 'unknown')) {
+      return `噗哟！尾号 ${tail} 的包裹${carrierTag}还没看到物流轨迹呢，等小包裹跑起来再来找我吧～`
+    }
+    const latestTime = cleanText(data.tracks[0]?.time || data.completed_at, 32)
+    const safeTime = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(latestTime)
+      ? `\n最新记录 ${latestTime.replace('T', ' ')}` : ''
+    return `噗哟！卡比帮你在星际快递站瞄了一眼尾号 ${tail} 的包裹${carrierTag}，现在是「${status}」状态哦～★${safeTime}`
+  } catch (error) {
+    if (error instanceof PublicError) return error.message
     return trackingFailure
   }
 }
 
-export async function track(carrier: string, number: string): Promise<string> {
-  if (typeof carrier !== 'string' || carrier.length > 40) return '请输入快递公司名称或快递100公司编码。'
-  const carrierName = carrier.trim().toLowerCase()
-  const com = carriers.get(carrierName) ?? carrierName
-  if (!/^[a-z][a-z0-9]{1,31}$/.test(com)) return '请输入快递公司名称或快递100公司编码，例如「快递 韵达 单号」。'
-  if (typeof number !== 'string' || number.length > 40 || !/^[a-zA-Z0-9]{6,32}$/.test(number.trim())) return '单号应为 6 至 32 位字母或数字。'
-  if (needsPhone.has(com)) return '该公司要求验证收寄件人的手机号，请通过快递公司的官方渠道查询。'
+export async function track(first: string, second?: string): Promise<string> {
+  const arg1 = typeof first === 'string' ? first.trim() : ''
+  const arg2 = typeof second === 'string' ? second.trim() : ''
+  if (!arg1) {
+    return '噗哟？把运单号给卡比才能查呀，试试 /parcel 韵达 运单号 或者直接 /parcel 运单号 ～'
+  }
 
-  const customer = process.env.KUAIDI100_CUSTOMER?.trim()
-  const key = process.env.KUAIDI100_KEY?.trim()
-  if (!customer || !key) return '尚未配置快递100服务凭据。'
-  const num = number.trim().toUpperCase()
-  const cacheKey = createHash('sha256').update(`${com}:${num}`).digest('hex')
+  let carrierRaw = ''
+  let numRaw = arg1
+  if (arg2) {
+    const firstIsCarrier = carriers.has(arg1.toLowerCase()) || (!/\d/.test(arg1) && /\d/.test(arg2))
+    if (firstIsCarrier) {
+      carrierRaw = arg1
+      numRaw = arg2
+    } else {
+      numRaw = arg1
+      carrierRaw = arg2
+    }
+  }
+
+  let com: string | undefined
+  if (carrierRaw) {
+    if (carrierRaw.length > 40) return '噗哟？这家快递的名字太长啦，试试常见简称（如 韵达、圆通）或直接发单号！'
+    const normalized = carrierRaw.toLowerCase()
+    com = carriers.get(normalized) ?? normalized
+    if (!/^[a-z][a-z0-9]{1,31}$/.test(com)) {
+      return '噗哟？这家快递的名字卡比没认出来，试试用中文名（如 韵达、圆通）或者只发单号让我自动识别！'
+    }
+    if (needsPhone.has(com)) {
+      return '噗哟～顺丰和中通需要校验手机号，卡比为了保护你的隐私不会要手机号哦，请去官方渠道查吧！'
+    }
+  }
+
+  if (numRaw.length > 40 || !/^[a-zA-Z0-9]{6,32}$/.test(numRaw)) {
+    return '噗哟！运单号得是 6 到 32 位的字母或数字哦，再检查一下下～'
+  }
+
+  // Ensure UAPI key is configured before creating cache entries.
+  uapiKey()
+
+  const num = numRaw.toUpperCase()
+  const cacheKey = createHash('sha256').update(`${com || 'auto'}:${num}`).digest('hex')
   const now = Date.now()
   for (const [id, entry] of recentShipments) {
     if (entry.expires <= now) recentShipments.delete(id)
   }
   const existing = recentShipments.get(cacheKey)
   if (existing) return existing.result
-  if (recentShipments.size >= 256) return '近期查询单号过多，请稍后再试。'
-  const result = queryShipment(com, num, customer, key)
+  if (recentShipments.size >= 256) return '噗哟！今天记的小包裹有点多，卡比脑袋装不下啦，过会儿再来！'
+  const result = queryShipment(com, num)
   recentShipments.set(cacheKey, { expires: now + 30 * 60 * 1000, result })
   return result
+}
+
+const bgAliases: Record<string, string> = {
+  white: 'white',
+  '白': 'white',
+  '白色': 'white',
+  black: 'black',
+  '黑': 'black',
+  '黑色': 'black',
+  transparent: 'transparent',
+  '透明': 'transparent',
+}
+
+export function isMotouBgColor(value: string | undefined): boolean {
+  const clean = value?.trim().toLowerCase()
+  return !!clean && Object.hasOwn(bgAliases, clean)
+}
+
+function parseMotouBg(bgColor?: string): string | undefined {
+  if (!bgColor || !bgColor.trim()) return undefined
+  const bg = bgAliases[bgColor.trim().toLowerCase()]
+  if (!bg) {
+    throw new PublicError('噗哟？背景颜色只支持 white（白色）、black（黑色）或 transparent（透明）哦！')
+  }
+  return bg
+}
+
+function validateMotouGif(contentType: string, bytes: Buffer): Buffer {
+  if (!contentType.startsWith('image/gif') || bytes.length < 6 || bytes.subarray(0, 4).toString('ascii') !== 'GIF8') {
+    throw new PublicError('噗哟……摸摸头动图没捏成功，等会儿再来摸摸吧！')
+  }
+  return bytes
+}
+
+export function qqAvatarUrl(appId: string | undefined, openId: string | undefined): string | undefined {
+  const cleanAppId = appId?.trim()
+  const cleanOpenId = openId?.trim()
+  if (!cleanAppId || !cleanOpenId || !/^\d{5,20}$/.test(cleanAppId) || !/^[0-9a-fA-F]{16,64}$/.test(cleanOpenId)) {
+    return undefined
+  }
+  return `https://q.qlogo.cn/qqapp/${cleanAppId}/${cleanOpenId}/640`
+}
+
+export async function motouFromAvatarUrl(imageUrl: string, bgColor?: string): Promise<Buffer> {
+  const raw = typeof imageUrl === 'string' ? imageUrl.trim() : ''
+  if (!raw || !URL.canParse(raw) || /[?#]/.test(raw)) {
+    throw new PublicError('噗哟～头像链接格式不对，卡比不敢乱摸，换个 QQ 号试试吧！')
+  }
+  const parsed = new URL(raw)
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'q.qlogo.cn' || parsed.username || parsed.password || parsed.port
+    || !/^\/qqapp\/\d{5,20}\/[0-9a-fA-F]{16,64}\/(?:40|100|140|640)$/.test(parsed.pathname)) {
+    throw new PublicError('噗哟～头像链接格式不对，卡比不敢乱摸，换个 QQ 号试试吧！')
+  }
+  const bg = parseMotouBg(bgColor)
+  const form = new FormData()
+  form.append('image_url', parsed.href)
+  if (bg) form.append('bg_color', bg)
+
+  try {
+    const { contentType, bytes } = await fetchUapi(
+      '/api/v1/image/motou',
+      {},
+      maxGifBytes,
+      12_000,
+      { method: 'POST', body: form, accept: 'image/gif, */*' },
+    )
+    return validateMotouGif(contentType, bytes)
+  } catch (error) {
+    if (error instanceof PublicError) throw error
+    throw new PublicError('噗哟～卡比的小手暂时够不到头像，过一会儿再来摸摸头吧！')
+  }
+}
+
+export async function motou(qq: string, bgColor?: string): Promise<Buffer> {
+  const cleanQq = typeof qq === 'string' ? qq.trim() : ''
+  if (!/^[1-9]\d{4,12}$/.test(cleanQq)) {
+    throw new PublicError('噗哟！要摸摸头的话，请给我一个 5 到 13 位的 QQ 号码呀，比如 /mmt 10001 ～')
+  }
+  const bg = parseMotouBg(bgColor)
+
+  try {
+    const { contentType, bytes } = await fetchUapi(
+      '/api/v1/image/motou',
+      { qq: cleanQq, ...(bg && { bg_color: bg }) },
+      maxGifBytes,
+      12_000,
+      { accept: 'image/gif, */*' },
+    )
+    return validateMotouGif(contentType, bytes)
+  } catch (error) {
+    if (error instanceof PublicError) throw error
+    throw new PublicError('噗哟～卡比的小手暂时够不到头像，过一会儿再来摸摸头吧！')
+  }
+}
+
+const modSources = new Set(['all', 'modrinth', 'spigotmc'])
+const modTypes = new Set(['mod', 'plugin'])
+
+function formatDownloads(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return ''
+  if (value >= 100_000_000) return `${(value / 100_000_000).toFixed(1)}亿`
+  if (value >= 10_000) return `${(value / 10_000).toFixed(1)}万`
+  return String(Math.floor(value))
+}
+
+export async function searchMcMods(query: string, source?: string, type?: string): Promise<string> {
+  const cleanQuery = typeof query === 'string' ? query.trim() : ''
+  if (!cleanQuery || cleanQuery.length > 64) {
+    return '噗哟！想找什么 MC 模组呀？告诉我名字或关键词，比如 /mcmod sodium ～'
+  }
+  const cleanSource = source?.trim().toLowerCase()
+  if (cleanSource && !modSources.has(cleanSource)) {
+    return '噗哟？搜索来源只支持 all、modrinth 或 spigotmc 哦～'
+  }
+  const cleanType = type?.trim().toLowerCase()
+  if (cleanType && !modTypes.has(cleanType)) {
+    return '噗哟？资源类型只支持 mod 或 plugin 哦～'
+  }
+
+  try {
+    const data = await uapiJson('/api/v1/game/minecraft/mods', {
+      query: cleanQuery,
+      limit: '5',
+      ...(cleanSource && { source: cleanSource }),
+      ...(cleanType && { type: cleanType }),
+    })
+    const results = Array.isArray(data?.results) ? data.results.slice(0, 5) : []
+    if (!results.length) {
+      return `噗哟～我在方块世界翻了个遍，没有找到和「${cleanQuery}」相关的模组呢！`
+    }
+    const lines = results.map((item: Record<string, unknown>, idx: number) => {
+      const name = cleanText(item?.name, 60) || '未命名模组'
+      const src = cleanText(item?.source, 20)
+      const author = cleanText(item?.author, 32)
+      const dl = formatDownloads(item?.downloads)
+      const desc = cleanText(item?.description, 80)
+      const link = safeHttpsUrl(item?.url)
+      const meta = [src, author ? `作者 ${author}` : '', dl ? `下载 ${dl}` : ''].filter(Boolean).join(' · ')
+      return `${idx + 1}. ${name}${meta ? `（${meta}）` : ''}${desc ? `\n   ${desc}` : ''}${link ? `\n   ${link}` : ''}`
+    })
+    return `噗哟！卡比从方块仓库里搬来「${cleanQuery}」的搜寻结果啦～★\n${lines.join('\n')}`
+  } catch (error) {
+    if (error instanceof PublicError) return error.message
+    return '噗哟～方块仓库现在有点堵车，过会儿再帮你搜搜看！'
+  }
+}
+
+function isPrivateOrReservedIpv4(host: string): boolean {
+  const parts = host.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = parts
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 192 && b === 0) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a >= 224) return true
+  return false
+}
+
+function isValidPublicHost(raw: string): boolean {
+  if (!raw || raw.length > 253) return false
+  if (/[:/?#@\s]/.test(raw)) return false
+  const lower = raw.toLowerCase()
+  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
+    || lower.endsWith('.internal') || lower.endsWith('.arpa')) return false
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(lower)) return !isPrivateOrReservedIpv4(lower)
+  if (/^\d+$/.test(lower)) return false
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(lower)
+}
+
+export async function networkPing(host: string): Promise<string> {
+  const cleanHost = typeof host === 'string' ? host.trim() : ''
+  if (!isValidPublicHost(cleanHost)) {
+    return '噗哟！请填写正常的公网域名或公网 IP 呀（不能探测内网或本机地址哦），比如 /netping cn.bing.com ～'
+  }
+
+  try {
+    const data = await uapiJson('/api/v1/network/ping', { host: cleanHost })
+    if (typeof data?.avg !== 'number' || typeof data?.min !== 'number' || typeof data?.max !== 'number'
+      || !Number.isFinite(data.avg) || !Number.isFinite(data.min) || !Number.isFinite(data.max)) {
+      return '噗哟～电波信号掉进草丛里没接住，换个主机再试一次吧！'
+    }
+    const target = cleanText(data.host, 128) || cleanHost
+    const ip = cleanText(data.ip, 64)
+    const location = cleanText(data.location, 48)
+    const ipPart = ip ? `（${ip}${location ? ' · ' + location : ''}）` : ''
+    return `噗哟！卡比顺着网线跑了一趟 ${target}${ipPart} 回来啦～★\n平均延迟 ${formatNumber(data.avg)} ms（最快 ${formatNumber(data.min)} ms / 最慢 ${formatNumber(data.max)} ms）`
+  } catch (error) {
+    if (error instanceof PublicError) return error.message
+    if (error instanceof UapiStatusError && error.status === 404) {
+      return '噗哟……这个目标没回应卡比的电波呢，检查一下主机地址吧！'
+    }
+    return '噗哟～电波信号暂时没连上，过会儿再测测看吧！'
+  }
 }

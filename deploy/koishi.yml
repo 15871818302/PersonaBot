@@ -1,4 +1,5 @@
 # 专用于服务器的最小配置；凭据由服务进程的环境注入。
+prefix: ['/', '']
 plugins:
   http: {}
   personal-bot: {}

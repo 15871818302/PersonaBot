@@ -1,7 +1,9 @@
+import { ImageInput } from './media'
 import { modelConfig } from './models'
 import { PublicError } from './public-error'
 
-export type Message = { role: 'user' | 'assistant', content: string }
+export type { ImageInput } from './media'
+export type Message = { role: 'user' | 'assistant', content: string, images?: ImageInput[] }
 type GeminiPart = { text?: string, thought?: boolean, functionCall?: { id?: string, name: string, args: unknown } }
 type ChatCall = { id: string, function: { name: string, arguments: string } }
 type ResponseMessage = {
@@ -118,8 +120,8 @@ function readStep(reply: ProviderReply, protocol: string, tool?: FunctionTool): 
 export class ToolRequestRejected extends PublicError {}
 
 export async function modelStep(system: string, messages: Message[], config: ReturnType<typeof modelConfig>,
-  options: { tool?: FunctionTool, continuation?: object[], deadline?: AbortSignal } = {}): Promise<Step> {
-  const { tool, continuation = [], deadline } = options
+  options: { tool?: FunctionTool, continuation?: object[], deadline?: AbortSignal, webSearch?: boolean } = {}): Promise<Step> {
+  const { tool, continuation = [], deadline, webSearch } = options
   if (deadline?.aborted) throw new PublicError('这次聊天超时了，请稍后再试。')
   const { protocol, model, key, base } = config
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -130,29 +132,51 @@ export async function modelStep(system: string, messages: Message[], config: Ret
     headers['x-goog-api-key'] = key
     body = {
       systemInstruction: { parts: [{ text: system }] },
-      contents: [...messages.map(({ role, content }) => ({
-        role: role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: content }],
-      })), ...continuation],
+      contents: [...messages.map(({ role, content, images }) => {
+        const parts: object[] = []
+        if (content || !images?.length) parts.push({ text: content })
+        for (const image of images ?? []) {
+          parts.push({ inlineData: { mimeType: image.mimeType, data: image.base64 } })
+        }
+        return { role: role === 'assistant' ? 'model' : 'user', parts }
+      }), ...continuation],
       ...(tool && { tools: [{ functionDeclarations: [tool] }] }),
       ...(continuation.length > 0 && { toolConfig: { functionCallingConfig: { mode: 'NONE' } } }),
       generationConfig: { maxOutputTokens: outputTokens },
     }
   } else {
     headers.Authorization = `Bearer ${key}`
-    const input = [{ role: 'system', content: system }, ...messages, ...continuation]
     if (protocol === 'openai-compatible') {
+      const formatted = messages.map(({ role, content, images }) => {
+        if (!images?.length) return { role, content }
+        const parts: object[] = []
+        if (content) parts.push({ type: 'text', text: content })
+        for (const image of images) parts.push({ type: 'image_url', image_url: { url: image.dataUrl } })
+        return { role, content: parts }
+      })
       url = base + '/chat/completions'
       body = {
-        model, messages: input, max_tokens: outputTokens,
+        model, messages: [{ role: 'system', content: system }, ...formatted, ...continuation], max_tokens: outputTokens,
         ...(tool && { tools: [{ type: 'function', function: tool }], parallel_tool_calls: false }),
         ...(continuation.length > 0 && { tool_choice: 'none' }),
       }
     } else {
+      const formatted = messages.map(({ role, content, images }) => {
+        if (!images?.length) return { role, content }
+        const parts: object[] = []
+        if (content) parts.push({ type: 'input_text', text: content })
+        for (const image of images) parts.push({ type: 'input_image', image_url: image.dataUrl })
+        return { role, content: parts }
+      })
+      const responseTools = tool
+        ? [{ type: 'function', ...tool, strict: false }]
+        : webSearch && !continuation.length ? [{ type: 'web_search' }] : undefined
       url = base + '/responses'
       body = {
-        model, input, store: false, max_output_tokens: outputTokens,
-        ...(tool && { tools: [{ type: 'function', ...tool, strict: false }], parallel_tool_calls: false }),
+        model, input: [{ role: 'system', content: system }, ...formatted, ...continuation],
+        store: false, max_output_tokens: outputTokens,
+        ...(responseTools && { tools: responseTools }),
+        ...(tool && { parallel_tool_calls: false }),
         ...(tool && !continuation.length && { include: ['reasoning.encrypted_content'] }),
         ...(continuation.length > 0 && { tool_choice: 'none' }),
       }
@@ -160,13 +184,16 @@ export async function modelStep(system: string, messages: Message[], config: Ret
   }
 
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 30_000)
+  const timeoutMs = webSearch ? 60_000 : 30_000
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal
     const response = await fetch(url, {
       method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal,
     })
-    if (tool && !continuation.length && [400, 422].includes(response.status)) throw new ToolRequestRejected('当前模型未接受工具请求。')
+    if ((tool || webSearch) && !continuation.length && [400, 422].includes(response.status)) {
+      throw new ToolRequestRejected('当前模型未接受工具请求。')
+    }
     if (!response.ok) throw new PublicError(`模型请求失败（HTTP ${response.status}）。`)
     return readStep(await readReply(response), protocol, continuation.length ? undefined : tool)
   } catch (error) {

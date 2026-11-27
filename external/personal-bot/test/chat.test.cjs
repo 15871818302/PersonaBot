@@ -237,3 +237,62 @@ test('aborts a stalled request after the configured deadline', async t => {
   await assert.rejects(chat('s', [], 'hi'), /超时/)
   assert.equal(duration, 30_000)
 })
+
+test('multimodal vision formats images for responses, openai-compatible, and gemini without replaying in history', async () => {
+  const img = { mimeType: 'image/png', base64: 'AAAA', dataUrl: 'data:image/png;base64,AAAA' }
+  const sent = []
+  global.fetch = async (_url, options) => {
+    sent.push(JSON.parse(options.body))
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: 'gem' }] } }],
+      choices: [{ message: { content: 'oai' } }],
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'grok' }] }],
+    })
+  }
+
+  assert.equal(await chat('sys', history, '看图', { ...modelConfig(), protocol: 'grok' }, undefined, { images: [img] }), 'grok')
+  assert.deepEqual(sent[0].input.at(-1), {
+    role: 'user',
+    content: [{ type: 'input_text', text: '看图' }, { type: 'input_image', image_url: img.dataUrl }],
+  })
+  assert.equal(typeof sent[0].input[1].content, 'string')
+
+  assert.equal(await chat('sys', [], '看图', { ...modelConfig(), protocol: 'openai-compatible' }, undefined, { images: [img] }), 'oai')
+  assert.deepEqual(sent[1].messages.at(-1), {
+    role: 'user',
+    content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: img.dataUrl } }],
+  })
+
+  assert.equal(await chat('sys', [], '看图', { ...modelConfig(), protocol: 'gemini' }, undefined, { images: [img] }), 'gem')
+  assert.deepEqual(sent[2].contents.at(-1), {
+    role: 'user',
+    parts: [{ text: '看图' }, { inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
+  })
+})
+
+test('webSearch enables native web_search on responses with 60s timeout and falls back on 400/422', async t => {
+  let duration
+  t.mock.method(global, 'setTimeout', (callback, milliseconds) => {
+    duration = milliseconds
+    return 0
+  })
+  t.mock.method(global, 'clearTimeout', () => {})
+
+  const bodies = []
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    bodies.push(body)
+    if (bodies.length === 2) return new Response(null, { status: 400 })
+    return Response.json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '查到啦' }] }] })
+  }
+
+  const grokConfig = { ...modelConfig(), protocol: 'grok' }
+  assert.equal(await chat('sys', [], '搜一下', grokConfig, undefined, { webSearch: true }), '查到啦')
+  assert.deepEqual(bodies[0].tools, [{ type: 'web_search' }])
+  assert.equal(duration, 60_000)
+
+  // Gateway rejects web_search with 400 -> transparently retries without tools.
+  assert.equal(await chat('sys', [], '搜一下', grokConfig, undefined, { webSearch: true }), '查到啦')
+  assert.deepEqual(bodies[1].tools, [{ type: 'web_search' }])
+  assert.equal(bodies[2].tools, undefined)
+})

@@ -1,3 +1,6 @@
+prefix:
+  - /
+  - ''
 plugins:
   personal-bot:six26t: {}
   group:server:
