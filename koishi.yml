@@ -23,14 +23,18 @@ plugins:
     analytics:wvsfbb: {}
     android:86wb6q:
       $if: env.KOISHI_AGENT?.includes('Android')
-    ~auth:hjxkrx: {}
+    auth:hjxkrx:
+      admin:
+        enabled: ${{ !!env.KOISHI_ADMIN_PASSWORD }}
+        username: ${{ env.KOISHI_ADMIN_USERNAME || 'admin' }}
+        password: ${{ env.KOISHI_ADMIN_PASSWORD }}
     config:wo8z82: {}
     console:2c3o9h:
       open: false
     dataview:aoyfoi: {}
     desktop:1cw1sw:
       $if: env.KOISHI_AGENT?.includes('Desktop')
-    explorer:6ztper: {}
+    ~explorer:6ztper: {}
     logger:fw1riu: {}
     insight:5dgfcj: {}
     market:wc2zdu:

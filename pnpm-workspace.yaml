@@ -1,0 +1,19 @@
+packages:
+  - 'external/*'
+  - 'external/*/external/*'
+  - 'external/*/external/*/packages/*'
+  - 'external/*/external/*/plugins/*'
+  - 'external/*/packages/*'
+  - 'external/*/plugins/*'
+  - 'external/satori/adapters/*'
+  - 'external/koishi/plugins/*'
+  - 'external/koishi/plugins/database/*'
+  - 'packages/*'
+  - 'packages/@*/*'
+  - 'plugins/*'
+  - 'plugins/@*/*'
+
+allowBuilds:
+  '@parcel/watcher': true
+  esbuild: true
+  vue-demi: true

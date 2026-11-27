@@ -18,15 +18,15 @@ Koishi 使用 QQ 官方机器人适配器接收单聊和群 @ 消息，直接发
 2. 在项目目录安装锁定依赖，并在首次配置时创建私有环境文件。项目已包含 `@koishijs/plugin-adapter-qq`。[Koishi QQ 适配器](https://koishi.chat/zh-CN/plugins/adapter/qq)
 
    ```bash
-   node .yarn/releases/yarn-4.5.3.cjs install --immutable
-   test -e .env.local || install -m 600 deploy/qq-bot.env.example .env.local
+   pnpm install --frozen-lockfile
+   test -e .env.local || install -m 600 .env.example .env.local
    ```
 
-3. 编辑 `.env.local`，将 AppID 填入 `QQ_APP_ID`，AppSecret 填入 `QQ_APP_SECRET`。使用腾讯沙箱环境时设 `QQ_SANDBOX=true`，正式环境使用 `false`。运行 `npm run dev`。Koishi 会换取访问凭证，通过出站 WebSocket 订阅单聊和群 @ 事件。开放平台如要求配置 IP 白名单，请填写运行 Koishi 的机器访问公网时的出口 IP。[腾讯鉴权说明](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/api-use.html) · [腾讯事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)
+3. 编辑 `.env.local`，将 AppID 填入 `QQ_APP_ID`，AppSecret 填入 `QQ_APP_SECRET`。使用腾讯沙箱环境时设 `QQ_SANDBOX=true`，正式环境使用 `false`。运行 `pnpm dev`。Koishi 会换取访问凭证，通过出站 WebSocket 订阅单聊和群 @ 事件。开放平台如要求配置 IP 白名单，请填写运行 Koishi 的机器访问公网时的出口 IP。[腾讯鉴权说明](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/api-use.html) · [腾讯事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)
 4. 用主号打开机器人的对话，发 `ping` 确认回复里有 `pong`，再发 `inspect`。把回复中的**平台名**和**用户 ID** 用英文冒号连接，写入 `BOT_ALLOWED_USERS`，例如 `qq:你的用户OpenID`。旧配置里的个人 QQ 号码需要换成这次查询的 ID。
-5. 需要群聊时，在目标群里 **@机器人 inspect**，把该次回复的用户 ID 加入 `BOT_ALLOWED_USERS`，群组 ID 加入 `BOT_ALLOWED_GROUPS`，两处均带 `qq:` 前缀。多个值用英文逗号分隔。重启 Koishi 后发 `天气 杭州` 验证授权。快递查询仅限已授权的私聊。
+5. 需要群聊时，在目标群里 **@机器人 inspect**，把该次回复的用户 ID 加入 `BOT_ALLOWED_USERS`，群组 ID 加入 `BOT_ALLOWED_GROUPS`，两处均带 `qq:` 前缀。多个值用英文逗号分隔。重启 Koishi 后发 `天气 杭州` 验证授权。快递查询仅限已授权私聊。
 
-等待平台凭据期间也可运行 `npm run dev`。本地 Koishi 控制台通常在 `http://127.0.0.1:5140`，从控制台进入沙盒即可测试指令。沙盒业务指令使用该会话的 `inspect` 结果单独授权。
+等待平台凭据期间也可运行 `pnpm dev`。本地 Koishi 控制台通常在 `http://127.0.0.1:5140`，从控制台进入沙盒即可测试指令。沙盒业务指令使用该会话的 `inspect` 结果单独授权。
 
 ## 模型与酒馆角色
 
@@ -71,15 +71,11 @@ BOT_PERSONA_FILE=external/personal-bot/examples/qq-assistant.json
 
 生产环境把审核过的角色卡放在服务器私有目录并填写绝对路径。留空使用内置卡比。自定义私有角色卡应放在源码目录之外；内置卡的文字随产物分发。适配器仅提取上述角色文本与名字，把开场白和示例作为风格参考，替换 `{{char}}`、`{{user}}`；带未知模板的字段会跳过。PNG 卡、世界书、扩展脚本和整套提示词预设不在本次导入范围。角色内容会提交给模型，应当视为可被对话者探知的文本。
 
-### 卡比接梗与联网查梗
+### 对话记忆与并发限制
 
-私聊或在已授权的群里 @ 卡比，可以接着上一句话问「这个梗最近怎么又火了？」。卡比能参考你在当前频道与它的最近四轮对话。如果 QQ 适配器提供了引用的正文，也会带上同频道引用中的最多 512 个字符。每个人的历史单独保存，私聊、群聊和不同模型的上下文彼此隔离。历史在内存保留 30 分钟；发送 `忘记聊天` 可清除自己在当前会话的历史。
+私聊或在已授权的群里 @ 卡比，可以接着上一句话继续聊。卡比能参考你在当前频道与它的最近四轮对话。如果 QQ 适配器提供了引用的正文，也会带上同频道引用中的最多 512 个字符。每个人的历史单独保存，私聊、群聊和不同模型的上下文彼此隔离。历史在内存保留 30 分钟；发送 `忘记聊天` 可清除自己在当前会话的历史。
 
-内置卡比可以直接接熟梗，也可以用原生工具调用把陌生梗交给检索子 Agent。启用联网需要在 `.env.local` 或服务器环境里填写 `TAVILY_API_KEY`，然后重启 Koishi。当前预设的模型和网关需要支持对应的 Gemini、Responses 或 Chat Completions 函数调用协议。密钥留空时卡比凭已有知识聊天。[Tavily 搜索接口](https://docs.tavily.com/documentation/api-reference/endpoint/search)
-
-主角色根据当前发言、引用及对话历史，提取梗词和查证目标。子 Agent 使用同一个模型的独立上下文，先查一次，证据不足时可以补充关键词再查一次，并把结论和来源交回卡比。Tavily 收到梗词和检索用词。QQ 里只发卡比的最终回复，聊天历史只保存用户发言、随附的引用文本和最终回复。天气和快递直接走固定 HTTPS 接口。
-
-每个进程最多同时处理 3 个业务请求，其中最多 2 个正在执行梗检索。每名用户同时最多一个请求，两次开始时间至少相隔 5 秒。满额时即时提示稍后再试。启用子 Agent 的一轮聊天总时限为 60 秒。普通聊天通常使用 1 次模型请求，完整检索用 3 次，补查时最多 4 次；每次模型调用以及每次快递查询（含缓存命中）都计入每天共用的 100 次额度。额度按 UTC 日界重置，进程重启重新计数。每次模型请求最多 2048 个输出 token。
+每个进程最多同时处理 3 个业务请求。每名用户同时最多一个请求，两次开始时间至少相隔 5 秒。满额时即时提示稍后再试。每次模型调用以及每次快递查询（含缓存命中）都计入每天共用的 100 次额度。额度按 UTC 日界重置，进程重启重新计数。每次模型请求最多 2048 个输出 token。
 
 ## 天气和快递
 
@@ -93,21 +89,21 @@ BOT_PERSONA_FILE=external/personal-bot/examples/qq-assistant.json
 
 ## 构建产物并上传服务器
 
-本地运行以下命令。发布脚本使用明确的文件清单，仅包含编译后的业务代码、运行清单、Yarn 与锁文件、专用生产配置。生产配置加载业务插件、身份查询和 HTTP 客户端，填好两项 QQ 凭据后启用官方适配器。发布包排除管理控制台、私有环境文件、日志、数据库和本机依赖。
+本地运行以下命令。发布脚本使用明确的文件清单，仅包含编译后的业务代码、运行清单、pnpm 工作区配置与锁文件、专用生产配置。生产配置加载业务插件、身份查询和 HTTP 客户端，填好两项 QQ 凭据后启用官方适配器。发布包排除管理控制台、私有环境文件、日志、数据库和本机依赖。
 
 ```bash
-npm test
-npm run release
+pnpm test
+pnpm run release
 tar -tzf release/qq-bot.tar.gz
 ```
 
-只上传 `release/qq-bot.tar.gz`。例如传到普通服务账号的家目录后，在**新的空版本目录**解压，在服务器系统和 CPU 架构上安装锁定的依赖。服务器需安装兼容的 Node，项目在 26.13.1 验证。归档内置了 Yarn，可以直接用 Node 运行，无需在服务器全局安装 Yarn。
+只上传 `release/qq-bot.tar.gz`。例如传到普通服务账号的家目录后，在**新的空版本目录**解压，在服务器系统和 CPU 架构上安装锁定的依赖。服务器需安装兼容的 Node 与 pnpm，项目在 Node 26 与 pnpm 12 验证。
 
 ```bash
 tar -xzf ~/qq-bot.tar.gz
-node .yarn/releases/yarn-4.5.3.cjs install --immutable
+pnpm install --frozen-lockfile
 ```
 
-在服务器上的私有目录独立创建生产环境文件，权限设为 600。用普通账号启动，例如 `node --env-file=/私有目录/qq-bot.env node_modules/koishi/bin.js start`（Node 26）。也可以用 systemd 的 `EnvironmentFile=` 与 `npm start`，将 `WorkingDirectory` 指向解压目录。先安装依赖再给运行进程注入密钥，避免安装脚本继承生产凭据。生产环境不需要开放 Koishi 入站端口。保留上一版解压目录即可切换代码回滚。
+在服务器上的私有目录独立创建生产环境文件，权限设为 600。用普通账号启动，例如 `node --env-file=/私有目录/qq-bot.env node_modules/koishi/bin.js start`（Node 26）。也可以用 systemd 的 `EnvironmentFile=` 与 `pnpm start`，将 `WorkingDirectory` 指向解压目录。先安装依赖再给运行进程注入密钥，避免安装脚本继承生产凭据。生产环境不需要开放 Koishi 入站端口。保留上一版解压目录即可切换代码回滚。
 
 密钥只填写在受限文件或服务器密钥管理工具中。不要通过 QQ、角色卡、截图、控制台调试日志或 Git 传递密钥。若密钥曾进入代码仓库或上传包，到供应商后台撤销并重签。

@@ -184,52 +184,6 @@ test('only the owner manages persistent personal model choices and histories sta
   assert.match(String(await start()['model-switch'](owner, 'lab')), /本人/)
 })
 
-test('a follow-up delegates the earlier meme and keeps private conversation out of the worker', async t => {
-  const oldKey = process.env.TAVILY_API_KEY
-  t.after(() => {
-    if (oldKey === undefined) delete process.env.TAVILY_API_KEY
-    else process.env.TAVILY_API_KEY = oldKey
-  })
-  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
-    OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '', TAVILY_API_KEY: 'test-search' })
-  const requests = []
-  const searches = []
-  t.mock.method(global, 'fetch', async (url, options) => {
-    const body = JSON.parse(options.body)
-    if (String(url) === 'https://api.tavily.com/search') {
-      searches.push(body.query)
-      return Response.json({ results: [{ url: 'https://example.org/meme', content: '举起草莓就是加入队伍。' }] })
-    }
-    requests.push(body)
-    function call(name, args) {
-      return Response.json({ output: [{ type: 'function_call', name, arguments: JSON.stringify(args), call_id: 'call-' + name }] })
-    }
-    if (requests.length === 2) return call('research_meme', { phrase: '草莓门', focus: '近期用法' })
-    if (requests.length === 3) return call('refine_search', { keywords: '草莓入队' })
-    const text = ['在呢', '', '', '查到了举草莓入队的用法。', '举草莓入队！', '在呢'][requests.length - 1]
-    return Response.json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] })
-  })
-  let now = Date.now()
-  t.mock.method(Date, 'now', () => now)
-  const bot = commands('qq:alice', 'qq:g')
-  const receive = content => bot.onMessage({ ...group, stripped: { atSelf: true, content } }, () => 'pass')
-  await receive('我同事小王发了个草莓门。')
-  now += 6000
-  assert.equal(String(await receive('这句最近怎么又火了？')), '举草莓入队！')
-  assert.equal(requests[1].tools[0].name, 'research_meme')
-  assert.equal(requests[2].tools[0].name, 'refine_search')
-  assert.doesNotMatch(JSON.stringify([searches, requests[2], requests[3]]), /小王/)
-  assert.match(JSON.stringify(requests[3].input.at(-1)), /举起草莓/)
-  assert.equal(requests[4].input.at(-1).call_id, 'call-research_meme')
-  assert.match(requests[4].input.at(-1).output, /example.org/)
-  assert.equal(searches.length, 2)
-  assert.match(searches[1], /草莓入队/)
-  now += 6000
-  await receive('还有呢？')
-  assert.deepEqual(requests.at(-1).input.slice(1).map(item => item.content),
-    ['我同事小王发了个草莓门。', '在呢', '这句最近怎么又火了？', '举草莓入队！', '还有呢？'])
-})
-
 test('addressed group chats understand an explicit same-channel quote', async t => {
   Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
     OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
@@ -247,69 +201,6 @@ test('addressed group chats understand an explicit same-channel quote', async t 
   assert.match(messages[0], /这句啥意思/)
   assert.doesNotMatch(messages[0], /private/)
   assert.equal(messages[1], '这句啥意思？')
-})
-
-test('overlapping group chats cap researchers and release both slots after timeout', { timeout: 4000 }, async t => {
-  const oldKey = process.env.TAVILY_API_KEY
-  t.after(() => {
-    if (oldKey === undefined) delete process.env.TAVILY_API_KEY
-    else process.env.TAVILY_API_KEY = oldKey
-  })
-  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
-    OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '', TAVILY_API_KEY: 'test-search' })
-  let now = Date.now()
-  t.mock.method(Date, 'now', () => now)
-  const deadlines = []
-  const timeout = AbortSignal.timeout.bind(AbortSignal)
-  t.mock.method(AbortSignal, 'timeout', duration => {
-    if (duration !== 60000) return timeout(duration)
-    const controller = new AbortController()
-    deadlines.push(controller)
-    return controller.signal
-  })
-  let twoStarted
-  const started = new Promise(resolve => { twoStarted = resolve })
-  let thirdStarted
-  const third = new Promise(resolve => { thirdStarted = resolve })
-  let finishThird
-  let searchCount = 0
-  t.mock.method(global, 'fetch', async (url, options) => {
-    if (String(url).includes('api.tavily.com')) {
-      if (++searchCount === 2) twoStarted()
-      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
-    }
-    const body = JSON.parse(options.body)
-    const last = body.input.at(-1).content
-    if (last === '你好') {
-      thirdStarted()
-      await new Promise(resolve => { finishThird = resolve })
-      return Response.json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '在呢' }] }] })
-    }
-    return Response.json({ output: [{ type: 'function_call', call_id: 'call', name: 'research_meme',
-      arguments: JSON.stringify({ phrase: '草莓门', focus: '含义' }) }] })
-  })
-  const bot = commands('qq:a,qq:b,qq:c,qq:d', 'qq:g')
-  const send = (userId, message = '草莓门') => bot.ai({ session: { ...group, userId } }, message)
-  const a = send('a'), b = send('b')
-  await started
-  assert.match(String(await send('a')), /喘口气/)
-  assert.match(String(await send('c')), /查梗的人有点多/)
-  now += 6000
-  const ordinary = send('c', '你好')
-  await third
-  assert.match(String(await send('d')), /喘口气/)
-  assert.equal(searchCount, 2)
-  finishThird()
-  assert.equal(String(await ordinary), '在呢')
-  deadlines[0].abort()
-  deadlines[1].abort()
-  for (const reply of await Promise.all([a, b])) assert.match(String(reply), /超时/)
-  now += 6000
-  const retried = send('a')
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(searchCount, 3)
-  deadlines.at(-1).abort()
-  assert.match(String(await retried), /超时/)
 })
 
 test('Kirby explains chat limits and parcel privacy in character without a network request', async t => {

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { PublicError } from './public-error'
 
 const defaultEndpoints = {
   WEATHER_GEOCODING_URL: 'https://geocoding-api.open-meteo.com/v1/search',
@@ -38,25 +37,6 @@ async function requestJson(url: URL | string, options: RequestInit = {}) {
     chunks.push(value)
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-}
-
-export async function searchMeme(query: string, key: string, deadline: AbortSignal): Promise<{ content: string, url: string }[]> {
-  try {
-    const data = await requestJson('https://api.tavily.com/search', {
-      method: 'POST', signal: deadline,
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, search_depth: 'basic', max_results: 3 }),
-    })
-    if (!Array.isArray(data?.results)) return []
-    return data.results.slice(0, 3).flatMap((item: { content?: string, url?: string }) => {
-      if (typeof item?.content !== 'string' || !item.content.trim()) return []
-      const url = typeof item.url === 'string' && item.url.length <= 512 && /^https?:\/\//i.test(item.url) ? item.url : ''
-      return [{ content: item.content.trim().slice(0, 500), url }]
-    })
-  } catch {
-    if (deadline.aborted) throw new PublicError('这次聊天超时了，请稍后重试。')
-    return []
-  }
 }
 
 const weatherCodes: Record<number, string> = {

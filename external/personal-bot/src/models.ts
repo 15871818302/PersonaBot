@@ -53,8 +53,8 @@ export function modelConfig(choice?: ModelChoice) {
   const base = config.baseUrl.trim()
   if (!base || !URL.canParse(base)) throw new PublicError('请在 AI_BASE_URL 或预设 baseUrl 中填写完整的 API 基础地址。')
   const url = new URL(base)
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(base)) {
-    throw new PublicError('AI_BASE_URL 需使用 HTTP 或 HTTPS，请移除地址中的账户信息、查询参数和片段。')
+  if (!['https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(base)) {
+    throw new PublicError('AI_BASE_URL 需使用 HTTPS，请移除地址中的账户信息、查询参数和片段。')
   }
   const model = (choice?.model ?? config.model).trim()
   if (!model || model.length > 256 || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]*(\/[a-zA-Z0-9][a-zA-Z0-9._:-]*)*$/.test(model)
@@ -67,7 +67,7 @@ export function modelConfig(choice?: ModelChoice) {
     ? 'AI_API_KEY' : legacyName.toUpperCase() + '_API_KEY')
   if (!/^[A-Z][A-Z0-9_]*$/.test(keyName)) throw new PublicError('AI_KEY_ENV 或 keyEnv 应填写环境变量名。')
   const key = process.env[keyName]?.trim()
-  if (!key) throw new PublicError(`请先配置 ${keyName}。`)
+  if (!key) throw new PublicError('AI 服务密钥尚未配置，请联系管理员。')
   return { name: config.name, provider, protocol, model, key, base: url.href.replace(/\/+$/, '') }
 }
 

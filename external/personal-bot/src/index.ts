@@ -25,12 +25,6 @@ export function apply(ctx: Context) {
   const conversations = new Map<string, Conversation>()
   const cooldowns = new Map<string, number>()
   const busy = new Set<string>()
-  let activeResearchers = 0
-  function acquireResearchSlot() {
-    if (activeResearchers >= 2) return
-    activeResearchers++
-    return () => { activeResearchers-- }
-  }
 
   let budgetDate = ''
   let callsToday = 0
@@ -205,10 +199,8 @@ export function apply(ctx: Context) {
       const previous = conversations.get(key)
       const turns = previous && previous.modelKey === modelKey && previous.expires > Date.now() ? previous.turns : []
       persona ??= loadPersona()
-      const searchKey = process.env.TAVILY_API_KEY?.trim()
-      const lookup = searchKey && !process.env.BOT_PERSONA_FILE?.trim() ? { key: searchKey, chargeFollowup: chargeCall, acquire: acquireResearchSlot } : undefined
       const quote = quotedText(session)
-      const answer = await chat(persona, turns, text, config, lookup, quote)
+      const answer = await chat(persona, turns, text, config, quote)
       const next: Turn[] = [...turns, { role: 'user', content: text, quote }, { role: 'assistant', content: answer }]
       conversations.delete(key)
       if (conversations.size >= 100) conversations.delete(conversations.keys().next().value!)

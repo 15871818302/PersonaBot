@@ -1,7 +1,7 @@
 {
   "name": "qq-bot",
   "version": "0.0.0",
-  "packageManager": "yarn@4.1.0",
+  "packageManager": "pnpm@12.23.0",
   "private": true,
   "files": [
     "koishi.yml"
@@ -88,6 +88,7 @@
     "koishi-plugin-assets-local": "^3.3.2",
     "koishi-plugin-dataview": "^2.6.1",
     "koishi-plugin-desktop": "^1.0.0",
+    "koishi-plugin-personal-bot": "workspace:*",
     "koishi-plugin-puppeteer": "^3.9.0",
     "koishi-plugin-rate-limit": "^2.0.4",
     "koishi-plugin-telemetry": "^0.2.3",
