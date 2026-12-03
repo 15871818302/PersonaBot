@@ -89,12 +89,28 @@ export function apply(ctx: Context) {
   const settings = new BotSettingsStore(join(baseDir, 'data', 'bot-settings.json'))
   const conversations = new Map<string, Conversation>()
   const cooldowns = new Map<string, number>()
-  const busy = new Set<string>()
+  const deniedCooldowns = new Map<string, number>()
+  const ownerBusy = new Set<string>()
+  const publicBusy = new Set<string>()
   const userCallsToday = new Map<string, number>()
 
   let budgetDate = ''
   let callsToday = 0
   let persona: string | undefined
+
+  function isUserBusy(user: string): boolean {
+    return ownerBusy.has(user) || publicBusy.has(user)
+  }
+
+  function deny(session: Session | undefined, message: string): string {
+    if (!session?.platform || !session.userId) return ''
+    const key = `${session.platform}:${session.userId}`
+    const now = Date.now()
+    if (now < (deniedCooldowns.get(key) ?? 0)) return ''
+    if (deniedCooldowns.size >= 500) deniedCooldowns.delete(deniedCooldowns.keys().next().value!)
+    deniedCooldowns.set(key, now + 60_000)
+    return message
+  }
 
   function isOwner(session: Session | undefined): boolean {
     return !!session?.platform && !!session.userId && session.userId !== session.selfId
@@ -139,12 +155,38 @@ export function apply(ctx: Context) {
     return JSON.stringify([session.platform, session.selfId, session.userId])
   }
 
+  function currentModelKey(session: Session): string | undefined {
+    try {
+      const choice = isOwner(session) ? preferences.get(preferenceKey(session)) : undefined
+      const config = modelConfig(choice)
+      return JSON.stringify([config.protocol, config.base, config.model])
+    } catch {
+      return undefined
+    }
+  }
+
+  function recordTurn(session: Session, modelKey: string, userTurn: Turn, assistantText: string) {
+    const key = conversationKey(session)
+    const previous = conversations.get(key)
+    const turns = previous && previous.modelKey === modelKey && previous.expires > Date.now() ? previous.turns : []
+    const next: Turn[] = [...turns, userTurn, { role: 'assistant', content: assistantText }]
+    conversations.delete(key)
+    if (conversations.size >= 100) conversations.delete(conversations.keys().next().value!)
+    conversations.set(key, { turns: next.slice(-8), expires: Date.now() + halfHour, modelKey })
+  }
+
+  function rememberToolTurn(session: Session, userText: string, assistantText: string) {
+    const modelKey = currentModelKey(session)
+    if (!modelKey) return
+    recordTurn(session, modelKey, { role: 'user', content: userText }, assistantText)
+  }
+
   function manage(session: Session | undefined, action: () => string, deniedHint = '哼哼，这条管理指令只对机器人主人本人开放哦～') {
-    if (!canManage(session)) return deniedHint
+    if (!canManage(session)) return deny(session, deniedHint)
     try {
       return h.text(action())
     } catch (error) {
-      return error instanceof PublicError ? error.message : '噗哟……小本子翻不开了，模型配置读取失败！'
+      return error instanceof PublicError ? h.text(error.message) : '噗哟……小本子翻不开了，模型配置读取失败！'
     }
   }
 
@@ -155,6 +197,9 @@ export function apply(ctx: Context) {
     }
     for (const [key, until] of cooldowns) {
       if (until <= now) cooldowns.delete(key)
+    }
+    for (const [key, until] of deniedCooldowns) {
+      if (until <= now) deniedCooldowns.delete(key)
     }
   }, 60_000)
 
@@ -182,11 +227,13 @@ export function apply(ctx: Context) {
 
   async function request<T extends string | h>(session: Session, action: () => Promise<T>, metered = false) {
     const user = session.platform + ':' + session.userId
+    const ownerRequest = isOwner(session)
+    const pool = ownerRequest ? ownerBusy : publicBusy
     const now = Date.now()
-    if (busy.has(user) || busy.size >= 3 || now < (cooldowns.get(user) ?? 0)) {
+    if (isUserBusy(user) || (!ownerRequest && publicBusy.size >= 3) || now < (cooldowns.get(user) ?? 0)) {
       return '呼——让卡比喘口气再飞起来嘛，过一会儿再来找我，好吗？'
     }
-    busy.add(user)
+    pool.add(user)
     cooldowns.set(user, now + 5000)
     try {
       if (metered) chargeCall(session)
@@ -195,7 +242,7 @@ export function apply(ctx: Context) {
     } catch (error) {
       return error instanceof PublicError ? h.text(error.message) : '噗哟～服务暂时打瞌睡了，快请主人检查一下配置吧！'
     } finally {
-      busy.delete(user)
+      pool.delete(user)
     }
   }
 
@@ -222,9 +269,17 @@ export function apply(ctx: Context) {
     'hint-subcommand': '看到星号就可以继续往下看子指令哦',
   })
 
+  ctx.before?.('command/execute', ({ command, session }) => {
+    if (command?.name !== 'inspect') return
+    if (!isOwner(session)) return deny(session, '哼哼，这条诊断指令只对机器人主人本人开放哦～')
+  })
+
   const isKirby = !process.env.BOT_PERSONA_FILE?.trim()
   const pingReply = isKirby ? '噗哟！接住你的 ping 啦，蹦跶着回你一个 pong～★' : '我在，回你一个 pong。'
-  ctx.command('ping', '喊卡比一声，看看在不在').action(() => pingReply)
+  ctx.command('ping', '喊卡比一声，看看在不在').action(({ session }) => {
+    if (!isOwner(session)) return deny(session, '哼哼，这条测试指令只对机器人主人本人开放哦～')
+    return pingReply
+  })
 
   const modelDenied = '哼哼，这几条模型指令，我得听机器人主人本人的哦～'
   ctx.command('model-list', '看看卡比能用哪些模型和预设').alias('模型列表')
@@ -238,7 +293,7 @@ export function apply(ctx: Context) {
   ctx.command('model-switch [name:string] [model:string]', '帮卡比换个聊天模型').alias('切换模型')
     .action(({ session }, name, model) => manage(session, () => {
       if (!name) return '噗哟？想让我换哪个模型呀？发「切换模型 预设名」或「切换模型 厂商 模型ID」就好，也可以用「切换模型 默认」换回去哦～'
-      if (busy.has(session!.platform + ':' + session!.userId)) return '噗哟！我还在忙你刚才那件事呢，等我忙完再来找我换模型吧～'
+      if (isUserBusy(session!.platform + ':' + session!.userId)) return '噗哟！我还在忙你刚才那件事呢，等我忙完再来找我换模型吧～'
       const user = preferenceKey(session!)
       if (name === '默认') {
         if (model) return '想换回原来那个呀？只要跟我说「切换模型 默认」就好啦～'
@@ -274,8 +329,14 @@ export function apply(ctx: Context) {
 
   ctx.command('bot-feature [feature:string] [state:string]', '开关指令或功能权限').alias('配置指令')
     .action(({ session }, feature, state) => manage(session, () => {
-      const key = feature ? featureKeys[feature.trim().toLowerCase() as keyof typeof featureKeys] : undefined
-      const enabled = state ? stateValues[state.trim().toLowerCase() as keyof typeof stateValues] : undefined
+      const featureName = feature?.trim().toLowerCase()
+      const key = featureName && Object.hasOwn(featureKeys, featureName)
+        ? featureKeys[featureName as keyof typeof featureKeys]
+        : undefined
+      const stateName = state?.trim().toLowerCase()
+      const enabled = stateName && Object.hasOwn(stateValues, stateName)
+        ? stateValues[stateName as keyof typeof stateValues]
+        : undefined
       if (!key || enabled === undefined) return '噗哟？写法是：/配置指令 <群聊|识图|联网|天气|摸摸头|模组|快递|测速> <开|关> ～'
       settings.update({ [key]: enabled })
       return `好耶！已${enabled ? '开启' : '关闭'}${featureLabels[key]}～`
@@ -293,7 +354,7 @@ export function apply(ctx: Context) {
     .alias('授权本群')
     .alias('允许本群')
     .action(({ session }) => {
-      if (!session || !isOwner(session)) return '哼哼，只有机器人主人本人才能给群发通行证哦～'
+      if (!session || !isOwner(session)) return deny(session, '哼哼，只有机器人主人本人才能给群发通行证哦～')
       if (session.isDirect || !session.guildId) return '噗哟？这条指令要在群里 @卡比 发送，才能把当前群加进小本子哦～'
       const key = session.platform + ':' + session.guildId
       try {
@@ -310,7 +371,7 @@ export function apply(ctx: Context) {
     .alias('取消授权本群')
     .alias('取消本群授权')
     .action(({ session }) => {
-      if (!session || !isOwner(session)) return '哼哼，只有机器人主人本人才能收回群通行证哦～'
+      if (!session || !isOwner(session)) return deny(session, '哼哼，只有机器人主人本人才能收回群通行证哦～')
       if (session.isDirect || !session.guildId) return '噗哟？这条指令要在群里 @卡比 发送，才能收回当前群的通行证哦～'
       const key = session.platform + ':' + session.guildId
       try {
@@ -358,7 +419,7 @@ export function apply(ctx: Context) {
     const directImages = extractImageSources(elements, 2)
     const text = elements.filter(element => element.type === 'text').map(element => String(element.attrs.content || '')).join('').trim()
     if (directImages.length > 0 && !canUseFeature(session, 'publicVision')) {
-      return '哼哼，看图说话功能还没在这里开放呢，请机器人主人用 /配置指令 识图 开 放开吧～'
+      return deny(session, '哼哼，看图说话功能还没在这里开放呢，请机器人主人用 /配置指令 识图 开 放开吧～')
     }
     if (!text && !directImages.length) return '噗哟！我蹦过来啦～你说，卡比竖起耳朵听着呢！'
 
@@ -378,16 +439,13 @@ export function apply(ctx: Context) {
       const webSearch = canUseFeature(session, 'publicWebSearch')
       const answer = await chat(persona, turns, userPrompt, config, quote, { images, webSearch })
       const historyText = images.length ? (text ? `${text} [附带图片]` : '[图片]') : text
-      const next: Turn[] = [...turns, { role: 'user', content: historyText, quote }, { role: 'assistant', content: answer }]
-      conversations.delete(key)
-      if (conversations.size >= 100) conversations.delete(conversations.keys().next().value!)
-      conversations.set(key, { turns: next.slice(-8), expires: Date.now() + halfHour, modelKey })
+      recordTurn(session, modelKey, { role: 'user', content: historyText, quote }, answer)
       return answer
     }, true)
   }
 
   ctx.command('ai <message:text>', '来找卡比聊聊天').alias('聊天').action(({ session }, message) => {
-    if (!session || !canChat(session)) return accessHint
+    if (!session || !canChat(session)) return deny(session, accessHint)
     return replyToChat(session, message)
   })
 
@@ -400,29 +458,38 @@ export function apply(ctx: Context) {
   })
 
   ctx.command('forget', '让卡比忘掉这次会话的聊天记录').alias('忘记聊天').action(({ session }) => {
-    if (!session || !canChat(session)) return accessHint
-    if (busy.has(session.platform + ':' + session.userId)) return '噗哟！我还在忙刚才那件事呢，等我忙完再喊「忘记聊天」好吗～'
+    if (!session || !canChat(session)) return deny(session, accessHint)
+    if (isUserBusy(session.platform + ':' + session.userId)) return '噗哟！我还在忙刚才那件事呢，等我忙完再喊「忘记聊天」好吗～'
     conversations.delete(conversationKey(session))
     return '噗哟！我把咱们这次的聊天记录甩掉啦～来，从哪句话重新聊起？'
   })
 
   ctx.command('weather [city:text]', '帮卡比看看当地的天气').alias('天气').action(({ session }, city) => {
-    if (!session || !canChat(session)) return accessHint
-    if (!canUseFeature(session, 'publicWeather')) return '哼哼，天气查询指令目前还没在这里开放哦，请机器人主人用 /配置指令 天气 开 放开～'
+    if (!session || !canChat(session)) return deny(session, accessHint)
+    if (!canUseFeature(session, 'publicWeather')) return deny(session, '哼哼，天气查询指令目前还没在这里开放哦，请机器人主人用 /配置指令 天气 开 放开～')
     if (!city?.trim()) return '噗哟？想知道哪座城的天气呀？试试输入 /weather 杭州 或 /天气 北京 ～'
-    return request(session, () => weather(city), true)
+    return request(session, async () => {
+      const result = await weather(city)
+      if (result.includes('°C')) rememberToolTurn(session, `查询天气：${city.trim().slice(0, 48)}`, result)
+      return result
+    }, true)
   })
 
   ctx.command('parcel [arg1:string] [arg2:string]', '告诉卡比单号，帮你看看包裹到哪了').alias('快递').action(({ session }, arg1, arg2) => {
-    if (!session || !canChat(session)) return accessHint
-    if (!canUseFeature(session, 'publicParcel')) return '哼哼，查包裹功能目前还没在这里开放哦，请机器人主人用 /配置指令 快递 开 放开～'
+    if (!session || !canChat(session)) return deny(session, accessHint)
+    if (!canUseFeature(session, 'publicParcel')) return deny(session, '哼哼，查包裹功能目前还没在这里开放哦，请机器人主人用 /配置指令 快递 开 放开～')
     if (!arg1?.trim()) return '噗哟？是哪家的包裹呀？试试 /parcel 韵达 运单号，或者直接发 /parcel 运单号 也行！'
-    return request(session, () => track(arg1, arg2), true)
+    return request(session, async () => {
+      const result = await track(arg1, arg2)
+      const tail = /尾号\s*([A-Za-z0-9]{1,4})/.exec(result)?.[1]
+      if (tail) rememberToolTurn(session, `查询快递（尾号 ${tail}）`, result)
+      return result
+    }, true)
   })
 
   ctx.command('mmt [target:text]', '生成软乎乎的摸摸头动图').alias('摸摸头').action(({ session }, target) => {
-    if (!session || !canChat(session)) return accessHint
-    if (!canUseFeature(session, 'publicMotou')) return '哼哼，摸摸头指令目前还没在这里开放哦，请机器人主人用 /配置指令 摸摸头 开 放开～'
+    if (!session || !canChat(session)) return deny(session, accessHint)
+    if (!canUseFeature(session, 'publicMotou')) return deny(session, '哼哼，摸摸头指令目前还没在这里开放哦，请机器人主人用 /配置指令 摸摸头 开 放开～')
     const elements = h.parse(target || '')
     const mention = elements.find(el => el.type === 'at' && el.attrs.type !== 'all'
       && typeof el.attrs.id === 'string' && el.attrs.id && el.attrs.id !== session.selfId)
@@ -471,10 +538,16 @@ export function apply(ctx: Context) {
     .option('source', '-s <source:string> 搜索来源 (all|modrinth|spigotmc)')
     .option('type', '-t <type:string> 资源类型 (mod|plugin)')
     .action(({ session, options = {} }, query) => {
-      if (!session || !canChat(session)) return accessHint
-      if (!canUseFeature(session, 'publicMcMods')) return '哼哼，MC 模组搜索指令目前还没在这里开放哦，请机器人主人用 /配置指令 模组 开 放开～'
+      if (!session || !canChat(session)) return deny(session, accessHint)
+      if (!canUseFeature(session, 'publicMcMods')) return deny(session, '哼哼，MC 模组搜索指令目前还没在这里开放哦，请机器人主人用 /配置指令 模组 开 放开～')
       if (!query?.trim()) return '噗哟？想找什么 MC 模组呀？试试 /mcmod sodium 或 /模组 jei ～'
-      return request(session, () => searchMcMods(query, options.source, options.type), true)
+      return request(session, async () => {
+        const result = await searchMcMods(query, options.source, options.type)
+        if (result.includes('搜寻结果')) {
+          rememberToolTurn(session, `搜索 MC 模组：${query.trim().slice(0, 64)}`, result)
+        }
+        return result
+      }, true)
     })
 
   ctx.command('netping [host:string]', '顺着网线探测目标主机的延迟')
@@ -482,9 +555,15 @@ export function apply(ctx: Context) {
     .alias('网络检测')
     .alias('nping')
     .action(({ session }, host) => {
-      if (!session || !canChat(session)) return accessHint
-      if (!canUseFeature(session, 'publicNetPing')) return '哼哼，网络测速指令目前只对机器人主人开放哦～'
+      if (!session || !canChat(session)) return deny(session, accessHint)
+      if (!canUseFeature(session, 'publicNetPing')) return deny(session, '哼哼，网络测速指令目前只对机器人主人开放哦～')
       if (!host?.trim()) return '噗哟？要测哪台主机呀？试试 /netping cn.bing.com 或 /测速 github.com ～'
-      return request(session, () => networkPing(host), true)
+      return request(session, async () => {
+        const result = await networkPing(host)
+        if (result.includes('平均延迟')) {
+          rememberToolTurn(session, `网络测速：${host.trim().slice(0, 128)}`, result)
+        }
+        return result
+      }, true)
     })
 }

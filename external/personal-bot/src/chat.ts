@@ -27,10 +27,11 @@ export async function chat(
   })
   if (!webSearch) return (await modelStep(system, messages, config)).text
 
+  const deadline = AbortSignal.timeout(60_000)
   try {
-    return (await modelStep(system, messages, config, { webSearch: true })).text
+    return (await modelStep(system, messages, config, { webSearch: true, deadline })).text
   } catch (error) {
     if (!(error instanceof ToolRequestRejected)) throw error
-    return (await modelStep(system, messages, config)).text
+    return (await modelStep(system, messages, config, { deadline })).text
   }
 }

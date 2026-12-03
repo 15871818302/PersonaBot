@@ -1,11 +1,14 @@
 const { afterEach, test } = require('node:test')
 const assert = require('node:assert/strict')
+const dns = require('node:dns').promises
 const { detectImageMime, extractImageSources, fetchImageInput } = require('../src/media.ts')
 
 const originalFetch = global.fetch
+const originalLookup = dns.lookup
 
 afterEach(() => {
   global.fetch = originalFetch
+  dns.lookup = originalLookup
 })
 
 const validPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
@@ -27,6 +30,7 @@ test('fetchImageInput decodes data URIs and downloads safe HTTPS images by magic
   assert.equal(fromData.base64, validPng.toString('base64'))
 
   let seen
+  dns.lookup = async () => [{ address: '93.184.216.34', family: 4 }]
   global.fetch = async (url, options) => {
     seen = { url: String(url), options }
     return new Response(validJpeg, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } })
@@ -49,6 +53,9 @@ test('fetchImageInput blocks unsafe URLs, invalid image payloads, and oversized 
     'https://10.0.0.2/a.png',
     'https://169.254.169.254/latest',
     'https://user:pass@example.com/a.png',
+    'https://example.com:8443/a.png',
+    'https://localhost./a.png',
+    'https://printer.local./a.png',
     'file:///etc/passwd',
     'data:text/plain;base64,SGVsbG8=',
   ]) {
@@ -56,6 +63,7 @@ test('fetchImageInput blocks unsafe URLs, invalid image payloads, and oversized 
   }
   assert.equal(requests, 0)
 
+  dns.lookup = async () => [{ address: '93.184.216.34', family: 4 }]
   global.fetch = async () => new Response(Buffer.from('not-an-image'), { status: 200 })
   await assert.rejects(fetchImageInput('https://example.com/fake.png'), /格式卡比看不懂/)
 
@@ -66,6 +74,39 @@ test('fetchImageInput blocks unsafe URLs, invalid image payloads, and oversized 
   }))
   await assert.rejects(fetchImageInput('https://example.com/huge.png'), /4 MiB/)
   assert.equal(cancelled, true)
+})
+
+test('fetchImageInput blocks DNS resolutions to private/reserved IPv4 and IPv6 addresses and allows :443/public IPv6', async () => {
+  let requests = 0
+  global.fetch = async () => {
+    requests++
+    return new Response(validPng, { status: 200, headers: { 'Content-Type': 'image/png' } })
+  }
+
+  for (const records of [
+    [],
+    [{ address: '127.0.0.1', family: 4 }],
+    [{ address: '10.0.0.1', family: 4 }],
+    [{ address: '169.254.169.254', family: 4 }],
+    [{ address: '::1', family: 6 }],
+    [{ address: 'fc00::1', family: 6 }],
+    [{ address: 'fe80::1%eth0', family: 6 }],
+    [{ address: '::ffff:127.0.0.1', family: 6 }],
+    [{ address: '::ffff:7f00:1', family: 6 }],
+    [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }],
+  ]) {
+    dns.lookup = async () => records
+    await assert.rejects(fetchImageInput('https://rebind.example/a.png'), /安全/)
+  }
+  assert.equal(requests, 0)
+
+  dns.lookup = async () => [{ address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 }]
+  const ok = await fetchImageInput('https://example.com:443/a.png')
+  assert.equal(ok.mimeType, 'image/png')
+  assert.equal(requests, 1)
+
+  dns.lookup = async () => { throw new Error('ENOTFOUND secret-host') }
+  await assert.rejects(fetchImageInput('https://missing.example/a.png'), err => /超时或失败/.test(err.message) && !err.message.includes('secret-host'))
 })
 
 test('extractImageSources extracts up to max img/image src or url attributes', () => {

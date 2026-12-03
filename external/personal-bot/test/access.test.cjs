@@ -7,8 +7,9 @@ const { apply } = require('../src/index.ts')
 
 const envKeys = [
   'BOT_ALLOWED_USERS', 'BOT_ALLOWED_GROUPS', 'BOT_OWNER_ID', 'BOT_USER_DAILY_LIMIT',
-  'BOT_PERSONA_FILE', 'AI_PROVIDER', 'AI_MODEL', 'AI_BASE_URL', 'OPENAI_API_KEY',
-  'GEMINI_API_KEY', 'TEST_GATEWAY_KEY', 'AI_PRESETS', 'UAPI_API_KEY', 'UAPI_BASE_URL', 'QQ_APP_ID',
+  'BOT_PERSONA_FILE', 'AI_PROVIDER', 'AI_MODEL', 'AI_BASE_URL', 'AI_API_KEY', 'AI_KEY_ENV',
+  'OPENAI_API_KEY', 'XAI_API_KEY', 'GEMINI_API_KEY', 'TEST_GATEWAY_KEY', 'AI_PRESETS',
+  'UAPI_API_KEY', 'UAPI_BASE_URL', 'QQ_APP_ID',
 ]
 let savedEnv
 let tempDirs = []
@@ -44,6 +45,7 @@ function commands(users = '', groups = '', baseDir = makeTempDir()) {
   const handlers = {}
   apply({
     baseDir, setInterval() {}, i18n: { define() {} },
+    before(event, fn) { if (event === 'command/execute') handlers.beforeExecute = fn },
     middleware(fn) { handlers.onMessage = fn },
     command(declaration) {
       return {
@@ -60,7 +62,7 @@ const session = { selfId: 'bot', userId: 'alice', channelId: 'c', platform: 'qq'
 const group = { ...session, isDirect: false, guildId: 'g' }
 
 test('plain text chats in authorized DMs and addressed groups', async t => {
-  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
+  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
   const inputs = []
   t.mock.method(global, 'fetch', async (_, request) => {
     inputs.push(JSON.parse(request.body).input.at(-1).content)
@@ -81,7 +83,7 @@ test('plain text chats in authorized DMs and addressed groups', async t => {
 
 test('chat never fuzzy-intercepts weather or parcel sentences; tools use explicit commands only', async t => {
   process.env.BOT_OWNER_ID = 'qq:alice'
-  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
+  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
   const urls = []
   t.mock.method(global, 'fetch', async url => {
     urls.push(String(url))
@@ -99,7 +101,7 @@ test('chat never fuzzy-intercepts weather or parcel sentences; tools use explici
 })
 
 test('chat returns the model answer without a preliminary message', async t => {
-  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
+  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
   const events = []
   const sender = { ...session, async send(message) { events.push(String(message)); return ['sent'] } }
   t.mock.method(global, 'fetch', async () => {
@@ -116,17 +118,21 @@ test('chat returns the model answer without a preliminary message', async t => {
   assert.deepEqual(events, ['model request'])
 })
 
-test('closed by default; user, platform and group must match across features', async () => {
+test('closed by default; user, platform and group must match across features', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   assert.match(await commands().ai({ session }, 'hi'), /许可/)
   const bot = commands('qq:alice', 'qq:g')
   assert.match(await bot.weather({ session: { ...session, platform: 'other' } }, '北京'), /许可/)
   assert.match(await bot.ai({ session: { ...group, guildId: 'other' } }, 'hi'), /许可/)
+  now += 61_000
   assert.match(await bot.parcel({ session }, '韵达', '12345678'), /还没在这里开放/)
+  now += 61_000
   assert.match(await bot.netping({ session: group }, 'cn.bing.com'), /只对机器人主人/)
 })
 
 test('chat escapes message markup, rate-limits calls, isolates history and forgets it', async t => {
-  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
+  Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1', AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
   const inputs = []
   t.mock.method(global, 'fetch', async (_, request) => {
     inputs.push(JSON.parse(request.body).input)
@@ -158,7 +164,7 @@ test('only the owner manages persistent personal model choices and histories sta
   const root = makeTempDir()
   Object.assign(process.env, {
     BOT_OWNER_ID: 'qq:alice', AI_PROVIDER: 'openai', AI_MODEL: 'default-model',
-    AI_BASE_URL: 'https://default.example/v1', OPENAI_API_KEY: 'default-only',
+    AI_BASE_URL: 'https://default.example/v1', AI_API_KEY: 'default-only',
     GEMINI_API_KEY: 'gem-only', TEST_GATEWAY_KEY: 'gateway-only',
     AI_PRESETS: JSON.stringify({ lab: { provider: 'openai-compatible', model: 'vendor/sample',
       baseUrl: 'https://lab.example/api/v1', keyEnv: 'TEST_GATEWAY_KEY' },
@@ -180,7 +186,9 @@ test('only the owner manages persistent personal model choices and histories sta
   t.mock.method(Date, 'now', () => now)
   for (const who of [bob, { session: { ...session, platform: 'other' } }]) {
     assert.match(String(await bot['model-switch'](who, 'lab')), /本人/)
+    now += 61_000
     assert.match(String(await bot['model-list'](who)), /本人/)
+    now += 61_000
     assert.match(String(await bot['model-current'](who)), /本人/)
   }
   assert.match(String(await bot['model-list'](owner)), /lab/)
@@ -213,9 +221,10 @@ test('trusted env groups default-open vision, web_search, weather, mmt, mcmod, p
   Object.assign(process.env, {
     BOT_OWNER_ID: 'qq:owner1',
     AI_PROVIDER: 'grok', AI_MODEL: 'grok-4.7', AI_BASE_URL: 'https://default.example/v1',
-    XAI_API_KEY: 'secret-key-value', BOT_PERSONA_FILE: '',
+    AI_API_KEY: 'secret-key-value', BOT_PERSONA_FILE: '',
   })
   const modelBodies = []
+  t.mock.method(require('node:dns').promises, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }])
   t.mock.method(global, 'fetch', async (url, options) => {
     const u = String(url)
     if (u === 'https://img.example/pic.png') {
@@ -281,9 +290,13 @@ test('trusted env groups default-open vision, web_search, weather, mmt, mcmod, p
   assert.equal(String(await bot.onMessage({ ...dynMember, stripped: { atSelf: true, content: '纯聊天' } }, () => 'pass')), '聊一聊')
   assert.equal(modelBodies.at(-1).tools, undefined)
   assert.match(String(await bot.onMessage({ ...dynMember, stripped: { atSelf: true, content: '<img src="https://img.example/pic.png"/>' } }, () => 'pass')), /识图 开/)
+  now += 61_000
   assert.match(String(await bot.weather({ session: dynMember }, '杭州')), /天气 开/)
+  now += 61_000
   assert.match(String(await bot.mmt({ session: dynMember }, '10001')), /摸摸头 开/)
+  now += 61_000
   assert.match(String(await bot.mcmod({ session: dynMember }, 'sodium')), /模组 开/)
+  now += 61_000
   assert.match(String(await bot.parcel({ session: dynMember }, 'YT12345678')), /快递 开/)
 
   // 3. Owner opens vision, web_search, weather, mmt, mcmod, parcel, netping for dynamic groups & restarts.
@@ -327,7 +340,7 @@ test('trusted env groups default-open vision, web_search, weather, mmt, mcmod, p
 
 test('addressed group chats understand an explicit same-channel quote', async t => {
   Object.assign(process.env, { AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
-    OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
+    AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '' })
   const messages = []
   t.mock.method(global, 'fetch', async (_, options) => {
     messages.push(JSON.parse(options.body).input.at(-1).content)
@@ -389,7 +402,7 @@ test('owner dynamically authorizes and revokes new groups with /授权本群 and
   Object.assign(process.env, {
     BOT_OWNER_ID: 'qq:owner1',
     AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
-    OPENAI_API_KEY: 'test-only', BOT_PERSONA_FILE: '',
+    AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '',
   })
   t.mock.method(global, 'fetch', async () => Response.json({
     output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '新群你好！' }] }],
@@ -407,6 +420,7 @@ test('owner dynamically authorizes and revokes new groups with /授权本群 and
   assert.equal(await bot.onMessage({ ...ownerNewGroup, stripped: { atSelf: true, content: '你好' } }, () => 'pass'), 'pass')
 
   assert.match(String(await bot['group-allow']({ session: memberNewGroup })), /主人/)
+  now += 61_000
   assert.match(String(await bot['group-revoke']({ session: memberNewGroup })), /主人/)
   assert.match(String(await bot['group-allow'](ownerDm)), /在群里/)
   assert.match(String(await bot['group-revoke'](ownerDm)), /在群里/)
@@ -433,7 +447,7 @@ test('Kirby explains chat limits and parcel privacy in character without a netwo
   delete process.env.BOT_PERSONA_FILE
   t.mock.method(global, 'fetch', () => assert.fail('offline command made a network request'))
   const bot = commands('qq:alice', 'qq:g')
-  assert.match(await bot.ping(), /噗哟.*pong/)
+  assert.match(await bot.ping({ session }), /噗哟.*pong/)
   assert.match(await bot.weather({ session }), /weather 杭州/)
   assert.match(await bot.mmt({ session }), /mmt QQ号/)
   assert.match(await bot.mcmod({ session }), /mcmod sodium/)
@@ -443,5 +457,133 @@ test('Kirby explains chat limits and parcel privacy in character without a netwo
   assert.match(await bot.ai({ session }, '<audio src="example"/>'), /文字和图片/)
   assert.match(await bot.parcel({ session }), /parcel 韵达 运单号/)
   process.env.BOT_PERSONA_FILE = require('node:path').join(__dirname, '../examples/qq-assistant.json')
-  assert.doesNotMatch(await commands('qq:alice').ping(), /噗哟|卡比/)
+  assert.doesNotMatch(await commands('qq:alice').ping({ session }), /噗哟|卡比/)
+})
+
+test('ping and inspect are owner-only, denied replies have 60s cooldown, bot-feature ignores prototype keys, and owner has reserved concurrency slot', async t => {
+  process.env.BOT_OWNER_ID = 'qq:owner1'
+  Object.assign(process.env, {
+    AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
+    AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '',
+  })
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+
+  const bot = commands('qq:u1,qq:u2,qq:u3,qq:u4', 'qq:g')
+  const ownerDm = { ...session, userId: 'owner1' }
+  const ownerAnyGroup = { ...group, userId: 'owner1', guildId: 'unlisted' }
+  const stranger = { ...session, userId: 'stranger1' }
+
+  // 1. ping & inspect allow owner in DM or group, reject others with 60s cooldown.
+  assert.match(await bot.ping({ session: ownerDm }), /pong/)
+  assert.match(await bot.ping({ session: ownerAnyGroup }), /pong/)
+  assert.equal(bot.beforeExecute({ command: { name: 'inspect' }, session: ownerDm }), undefined)
+  assert.equal(bot.beforeExecute({ command: { name: 'inspect' }, session: ownerAnyGroup }), undefined)
+  assert.equal(bot.beforeExecute({ command: { name: 'weather' }, session: stranger }), undefined)
+
+  assert.match(await bot.ping({ session: stranger }), /主人/)
+  assert.equal(await bot.ping({ session: stranger }), '')
+  assert.equal(bot.beforeExecute({ command: { name: 'inspect' }, session: stranger }), '')
+  now += 61_000
+  assert.match(bot.beforeExecute({ command: { name: 'inspect' }, session: stranger }), /主人/)
+  assert.equal(await bot.ai({ session: stranger }, 'hi'), '')
+
+  // 2. bot-feature rejects Object.prototype keys like constructor / toString.
+  assert.match(String(await bot['bot-feature']({ session: ownerDm }, 'constructor', 'on')), /写法是/)
+  assert.match(String(await bot['bot-feature']({ session: ownerDm }, '群聊', 'toString')), /写法是/)
+
+  // 3. 3 ordinary users saturating shared concurrency do not block the owner's reserved slot.
+  const pending = []
+  t.mock.method(global, 'fetch', (_url, options) => {
+    const input = JSON.parse(options.body).input.at(-1).content
+    if (input === 'owner-call') {
+      return Promise.resolve(Response.json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'owner-ok' }] }] }))
+    }
+    return new Promise(resolve => pending.push(() => resolve(
+      Response.json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'user-ok' }] }] })
+    )))
+  })
+
+  const u1 = bot.ai({ session: { ...session, userId: 'u1' } }, 'hi1')
+  const u2 = bot.ai({ session: { ...session, userId: 'u2' } }, 'hi2')
+  const u3 = bot.ai({ session: { ...session, userId: 'u3' } }, 'hi3')
+  assert.match(await bot.ai({ session: { ...session, userId: 'u4' } }, 'hi4'), /喘口气/)
+  assert.equal(String(await bot.ai({ session: ownerDm }, 'owner-call')), 'owner-ok')
+  while (pending.length) pending.shift()()
+  await Promise.all([u1, u2, u3])
+})
+
+test('UAPI command results are recorded into caller conversation memory with parcel waybill desensitized', async t => {
+  process.env.BOT_OWNER_ID = 'qq:owner1'
+  delete process.env.AI_PROVIDER
+  delete process.env.AI_MODEL
+  delete process.env.AI_BASE_URL
+  delete process.env.AI_API_KEY
+
+  t.mock.method(require('node:dns').promises, 'lookup', async () => [{ address: '204.79.197.200', family: 4 }])
+  const llmInputs = []
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const u = String(url)
+    if (u.includes('/api/v1/misc/weather')) {
+      return Response.json({ city: '杭州', weather: '晴', temperature: 22 })
+    }
+    if (u.includes('/api/v1/game/minecraft/mods')) {
+      return Response.json({ results: [{ source: 'modrinth', name: 'Sodium', author: 'jellysquid3', downloads: 12000, url: 'https://modrinth.com/mod/sodium' }] })
+    }
+    if (u.includes('/api/v1/misc/tracking/query')) {
+      return Response.json({ tracking_number: 'YT22334455', carrier_name: '圆通', status: '运输中', tracks: [{ time: '2026-12-03 10:00:00' }] })
+    }
+    if (u.includes('/api/v1/network/ping')) {
+      return Response.json({ host: 'cn.bing.com', ip: '204.79.197.200', location: '美国', min: 1.1, avg: 2.2, max: 3.3 })
+    }
+    llmInputs.push(JSON.parse(options.body).input)
+    return Response.json({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '明白啦' }] }] })
+  })
+
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const bot = commands('', 'qq:g')
+  const ownerGroup = { ...group, userId: 'owner1' }
+  const memberGroup = { ...group, userId: 'member1' }
+
+  // 1. Calling weather without AI_PROVIDER configured still succeeds cleanly.
+  assert.match(String(await bot.weather({ session: ownerGroup }, '杭州')), /22°C/)
+
+  // 2. Enable AI provider and run weather, mcmod, parcel, and netping.
+  Object.assign(process.env, {
+    AI_PROVIDER: 'openai', AI_MODEL: 'test', AI_BASE_URL: 'https://default.example/v1',
+    AI_API_KEY: 'test-only', BOT_PERSONA_FILE: '',
+  })
+  now += 6000
+  assert.match(String(await bot.weather({ session: ownerGroup }, '杭州')), /22°C/)
+  now += 6000
+  assert.match(String(await bot.mcmod({ session: ownerGroup }, 'sodium')), /Sodium/)
+  now += 6000
+  assert.match(String(await bot.parcel({ session: ownerGroup }, 'YT22334455')), /尾号 4455/)
+  now += 6000
+  assert.match(String(await bot.netping({ session: ownerGroup }, 'cn.bing.com')), /平均延迟 2\.2 ms/)
+
+  // 3. Subsequent chat sees all 4 UAPI turns and never receives the full waybill.
+  now += 6000
+  assert.equal(String(await bot.onMessage({ ...ownerGroup, stripped: { atSelf: true, content: '总结一下刚才的结果' } }, () => 'pass')), '明白啦')
+  const payloadText = JSON.stringify(llmInputs[0])
+  assert.equal(llmInputs[0].length, 10)
+  assert.match(payloadText, /杭州/)
+  assert.match(payloadText, /Sodium/)
+  assert.match(payloadText, /尾号 4455/)
+  assert.match(payloadText, /运输中/)
+  assert.match(payloadText, /平均延迟 2\.2 ms/)
+  assert.doesNotMatch(payloadText, /YT22334455/)
+
+  // 4. Another member in the same group does NOT see owner's UAPI turns.
+  now += 6000
+  await bot.onMessage({ ...memberGroup, stripped: { atSelf: true, content: '刚才查了啥？' } }, () => 'pass')
+  assert.equal(llmInputs[1].length, 2)
+  assert.doesNotMatch(JSON.stringify(llmInputs[1]), /Sodium|4455|平均延迟/)
+
+  // 5. forget clears the recorded UAPI history for the caller.
+  assert.match(await bot.forget({ session: ownerGroup }), /聊天记录/)
+  now += 6000
+  await bot.onMessage({ ...ownerGroup, stripped: { atSelf: true, content: '还记得吗？' } }, () => 'pass')
+  assert.equal(llmInputs[2].length, 2)
 })

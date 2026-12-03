@@ -1,3 +1,5 @@
+import { promises as dns } from 'node:dns'
+import { isIP } from 'node:net'
 import { PublicError } from './public-error'
 
 export type ImageInput = {
@@ -31,7 +33,7 @@ export function detectImageMime(bytes: Buffer): string | undefined {
 function isPrivateOrReservedIpv4(host: string): boolean {
   const parts = host.split('.').map(Number)
   if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
-  const [a, b] = parts
+  const [a, b, c] = parts
   if (a === 0 || a === 10 || a === 127) return true
   if (a === 100 && b >= 64 && b <= 127) return true
   if (a === 169 && b === 254) return true
@@ -39,14 +41,78 @@ function isPrivateOrReservedIpv4(host: string): boolean {
   if (a === 192 && b === 168) return true
   if (a === 192 && b === 0) return true
   if (a === 198 && (b === 18 || b === 19)) return true
+  if (a === 198 && b === 51 && c === 100) return true
+  if (a === 203 && b === 0 && c === 113) return true
   return a >= 224
+}
+
+function isPrivateOrReservedIpv6(ip: string): boolean {
+  let raw = ip.split('%')[0].toLowerCase()
+  if (raw.includes('.')) {
+    const lastColon = raw.lastIndexOf(':')
+    if (lastColon === -1) return true
+    const ipv4Part = raw.slice(lastColon + 1)
+    if (isIP(ipv4Part) !== 4) return true
+    const octets = ipv4Part.split('.').map(Number)
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    raw = `${raw.slice(0, lastColon)}:${hi}:${lo}`
+  }
+
+  const halves = raw.split('::')
+  if (halves.length > 2) return true
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  let parts: string[]
+  if (halves.length === 2) {
+    const missing = 8 - (left.length + right.length)
+    if (missing < 1) return true
+    parts = [...left, ...Array(missing).fill('0'), ...right]
+  } else {
+    if (left.length !== 8) return true
+    parts = left
+  }
+  if (parts.length !== 8 || parts.some(part => !/^[0-9a-f]{1,4}$/.test(part))) return true
+
+  const g = parts.map(part => parseInt(part, 16))
+  const ipv4From = (hi: number, lo: number) =>
+    `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`
+
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) {
+    return true
+  }
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return isPrivateOrReservedIpv4(ipv4From(g[6], g[7]))
+  }
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return isPrivateOrReservedIpv4(ipv4From(g[6], g[7]))
+  }
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    return isPrivateOrReservedIpv4(ipv4From(g[6], g[7]))
+  }
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 1) return true
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true
+  if ((g[0] & 0xfe00) === 0xfc00) return true
+  if ((g[0] & 0xffc0) === 0xfe80) return true
+  if ((g[0] & 0xffc0) === 0xfec0) return true
+  if ((g[0] & 0xff00) === 0xff00) return true
+  return false
+}
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.split('%')[0]
+  const family = isIP(clean)
+  if (family === 4) return isPrivateOrReservedIpv4(clean)
+  if (family === 6) return isPrivateOrReservedIpv6(ip)
+  return true
 }
 
 function isSafeRemoteImageUrl(raw: string): URL | undefined {
   if (!raw || raw.length > 2048 || !URL.canParse(raw)) return undefined
   const url = new URL(raw)
-  if (url.protocol !== 'https:' || url.username || url.password) return undefined
-  const host = url.hostname.toLowerCase()
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return undefined
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
     || host.endsWith('.internal') || host.endsWith('.arpa') || host.includes(':')) {
     return undefined
@@ -54,6 +120,20 @@ function isSafeRemoteImageUrl(raw: string): URL | undefined {
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host) && isPrivateOrReservedIpv4(host)) return undefined
   if (/^\d+$/.test(host)) return undefined
   return url
+}
+
+const unsafeImageUrlMessage = '噗哟～图片链接不是安全的公网 HTTPS 地址，卡比不敢去拿呢！'
+
+export async function assertPublicHost(hostname: string): Promise<void> {
+  const clean = hostname.toLowerCase().replace(/\.+$/, '')
+  if (isIP(clean) === 4) {
+    if (isPrivateOrReservedIpv4(clean)) throw new PublicError(unsafeImageUrlMessage)
+    return
+  }
+  const records = await dns.lookup(clean, { all: true, verbatim: true })
+  if (!records.length || records.some(entry => isPrivateOrReservedIp(entry.address))) {
+    throw new PublicError(unsafeImageUrlMessage)
+  }
 }
 
 function toImageInput(bytes: Buffer): ImageInput {
@@ -107,9 +187,10 @@ export async function fetchImageInput(src: string): Promise<ImageInput> {
 
   const url = isSafeRemoteImageUrl(raw)
   if (!url) {
-    throw new PublicError('噗哟～图片链接不是安全的公网 HTTPS 地址，卡比不敢去拿呢！')
+    throw new PublicError(unsafeImageUrlMessage)
   }
   try {
+    await assertPublicHost(url.hostname)
     const response = await fetch(url, {
       method: 'GET',
       redirect: 'error',

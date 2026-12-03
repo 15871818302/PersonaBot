@@ -13,7 +13,7 @@ beforeEach(() => {
   Object.assign(process.env, {
     AI_PROVIDER: 'gemini', AI_MODEL: 'sample-model', GEMINI_API_KEY: 'gemini-key',
     XAI_API_KEY: 'grok-key', OPENAI_API_KEY: 'openai-key', AI_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta',
-    AI_API_KEY: '', AI_KEY_ENV: '', AI_PRESETS: '',
+    AI_API_KEY: 'default-api-key', AI_KEY_ENV: '', AI_PRESETS: '',
   })
   global.fetch = () => assert.fail('unexpected fetch')
 })
@@ -36,7 +36,7 @@ test('Gemini receives system instructions and ordered history and returns visibl
   assert.equal(await chat('人设', history, '早安'), '早上好')
   assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models/sample-model:generateContent')
   assert.equal(request.redirect, 'error')
-  assert.equal(request.headers.get('x-goog-api-key'), 'gemini-key')
+  assert.equal(request.headers.get('x-goog-api-key'), 'default-api-key')
   assert.equal(request.headers.get('authorization'), null)
   const body = await request.json()
   assert.deepEqual(body.systemInstruction.parts, [{ text: '人设' }])
@@ -47,10 +47,10 @@ test('Gemini receives system instructions and ordered history and returns visibl
   assert.equal(body.tools, undefined)
 })
 
-for (const [provider, host, token] of [
-  ['grok', 'api.x.ai', 'grok-key'], ['openai', 'api.openai.com', 'openai-key'],
+for (const [provider, host] of [
+  ['grok', 'api.x.ai'], ['openai', 'api.openai.com'],
 ]) {
-  test(provider + ' uses its own Responses endpoint, key, and explicit history', async () => {
+  test(provider + ' uses its own Responses endpoint, unified AI_API_KEY, and explicit history', async () => {
     process.env.AI_PROVIDER = provider
     process.env.AI_BASE_URL = 'https://' + host + '/v1'
     let request
@@ -63,7 +63,7 @@ for (const [provider, host, token] of [
     }
     assert.equal(await chat('人设', history, '早安'), '收到')
     assert.equal(request.url, 'https://' + host + '/v1/responses')
-    assert.equal(request.headers.get('authorization'), 'Bearer ' + token)
+    assert.equal(request.headers.get('authorization'), 'Bearer default-api-key')
     assert.equal(request.redirect, 'error')
     const body = await request.json()
     assert.equal(body.model, 'sample-model')
@@ -97,7 +97,7 @@ test('Grok keeps its configured spelling and accepts old lowercase choices', asy
   assert.equal(config.name, 'Grok')
   assert.equal(config.provider, 'Grok')
   assert.equal(config.model, 'Example-Model')
-  assert.equal(config.key, 'grok-key')
+  assert.equal(config.key, 'default-api-key')
   assert.match(listModels(), /^Grok（Example-Model）/)
   assert.equal(modelConfig({ name: 'GROK' }).name, 'Grok')
 })
@@ -171,8 +171,8 @@ test('only configured services can be listed or selected, even if unrelated cred
   assert.doesNotMatch(listModels(), /grok|openai/)
   delete process.env.AI_PRESETS
   process.env.AI_PROVIDER = 'gemini'
-  process.env.AI_KEY_ENV = 'AI_API_KEY'
-  assert.equal(modelConfig().key, 'gateway-only')
+  process.env.AI_KEY_ENV = 'OPENAI_API_KEY'
+  assert.equal(modelConfig().key, 'openai-key')
   delete process.env.AI_BASE_URL
   assert.throws(() => modelConfig(), /AI_BASE_URL/)
 })
@@ -189,10 +189,10 @@ test('invalid config and oversized inputs fail before any request', async () => 
     process.env[name] = previous
   }
   {
-    const previous = process.env.GEMINI_API_KEY
-    delete process.env.GEMINI_API_KEY
-    await assert.rejects(chat('s', [], 'x'), e => /AI 服务密钥尚未配置/.test(e.message) && !e.message.includes('GEMINI_API_KEY'))
-    process.env.GEMINI_API_KEY = previous
+    const previous = process.env.AI_API_KEY
+    delete process.env.AI_API_KEY
+    await assert.rejects(chat('s', [], 'x'), e => /AI 服务密钥尚未配置/.test(e.message) && !e.message.includes('AI_API_KEY'))
+    process.env.AI_API_KEY = previous
   }
   process.env.AI_MODEL = '../some?key=secret'
   await assert.rejects(chat('s', [], 'x'), /AI_MODEL/)

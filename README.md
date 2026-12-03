@@ -11,7 +11,7 @@ Koishi 使用 QQ 官方机器人适配器接收单聊和群 @ 消息，采用双
 | --- | --- | --- |
 | 私聊或已授权群里 `@机器人` 发文字或图片 | 普通用户 / 主人 | 多模态识图 + 对话聊天（支持同频道引用图片），信任群默认开识图与 Grok 原生联网 |
 | `/forget` / `忘记聊天` | 普通用户 / 主人 | 清除当前用户在当前会话中的本地聊天历史 |
-| `/ping` / `inspect` | 所有用户 | 连通测试与查询自身/群组 ID |
+| `/ping` / `inspect` | 仅主人 | 连通测试与查询自身/群组 ID |
 | `/model-list`（`模型列表`）、`/model-current`（`当前模型`）、`/model-switch`（`切换模型`） | 仅主人 | 查看或切换个人模型预设 / 模型 ID，或恢复默认值 |
 | `/bot-config`（`权限配置`）、`/bot-feature`（`配置指令`）、`/bot-limit`（`设置限额`） | 仅主人 | 查看权限与额度、开关动态群功能（`群聊\|识图\|联网\|天气\|摸摸头\|模组\|快递\|测速`）或调整每日限额 |
 | `/group-allow`（`授权本群`）、`/group-revoke`（`取消授权本群`） | 仅主人（群内） | 动态将当前群加入或移出授权群白名单，无需改配置重启 |
@@ -33,7 +33,7 @@ Koishi 使用 QQ 官方机器人适配器接收单聊和群 @ 消息，采用双
 
 3. 编辑 `.env.local`，将 AppID 填入 `QQ_APP_ID`，AppSecret 填入 `QQ_APP_SECRET`。使用腾讯沙箱环境时设 `QQ_SANDBOX=true`，正式环境使用 `false`。运行 `pnpm dev`。Koishi 会换取访问凭证，通过出站 WebSocket 订阅单聊和群 @ 事件。开放平台如要求配置 IP 白名单，请填写运行 Koishi 的机器访问公网时的出口 IP。[腾讯鉴权说明](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/api-use.html) · [腾讯事件订阅](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/interface-framework/event-emit.html)
 4. 用主号打开机器人的对话，发 `ping` 确认回复里有 `pong`，再发 `inspect`。把回复中的**平台名**和**用户 ID** 用英文冒号连接，写入 `BOT_OWNER_ID`（和 `BOT_ALLOWED_USERS`），例如 `qq:你的用户OpenID`。旧配置里的个人 QQ 号码需要换成这次查询的 ID。
-5. 需要群聊时，可以直接在目标群里由主人发送 **@机器人 /授权本群**（即时生效并持久保存到 `data/bot-settings.json`，随时可用 **@机器人 /取消授权本群** 收回）；也可以发送 **@机器人 inspect** 获取群组 ID 后写入 `BOT_ALLOWED_GROUPS`（带 `qq:` 前缀，多个值用英文逗号分隔）。默认已开启授权群内普通成员 `@` 聊天，无需把每个群友都写进 `BOT_ALLOWED_USERS`。重启 Koishi 后可用主号发 `/weather 杭州` 或 `/权限配置` 验证授权。快递查询仅限主人私聊。
+5. 需要群聊时，可以直接在目标群里由主人发送 **@机器人 /授权本群**（即时生效并持久保存到 `data/bot-settings.json`，随时可用 **@机器人 /取消授权本群** 收回）；也可以发送 **@机器人 inspect** 获取群组 ID 后写入 `BOT_ALLOWED_GROUPS`（带 `qq:` 前缀，多个值用英文逗号分隔）。默认已开启授权群内普通成员 `@` 聊天，无需把每个群友都写进 `BOT_ALLOWED_USERS`。重启 Koishi 后可用主号发 `/weather 杭州` 或 `/权限配置` 验证授权。
 
 等待平台凭据期间也可运行 `pnpm dev`。本地 Koishi 控制台通常在 `http://127.0.0.1:5140`，从控制台进入沙盒即可测试指令。沙盒业务指令使用该会话的 `inspect` 结果单独授权。
 
@@ -56,7 +56,7 @@ AI_MODEL=us.xai.grok-4.7
 AI_API_KEY=你的Bedrock_API_key
 ```
 
-第三方提供的 Grok 或 Gemini 如果使用 Chat Completions，沿用上例并替换地址、模型 ID 和密钥。如果提供 Gemini 原生接口，则用 `AI_PROVIDER=gemini`、该服务商的 `GEMINI_API_KEY` 及其基础地址。保存后重启 Koishi，用已授权的 QQ 账号私聊发送 `用一句话介绍自己`。[Gemini 原生接口](https://ai.google.dev/api/generate-content) · [Gemini 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai)
+第三方提供的 Grok 或 Gemini 如果使用 Chat Completions，沿用上例并替换地址、模型 ID 和密钥。如果提供 Gemini 原生接口，则用 `AI_PROVIDER=gemini` 及其基础地址，所有接口默认统一使用 `AI_API_KEY`（多网关场景仍可通过 `AI_KEY_ENV` 或预设里的 `keyEnv` 单独指定环境变量名）。保存后重启 Koishi，用已授权的 QQ 账号私聊发送 `用一句话介绍自己`。[Gemini 原生接口](https://ai.google.dev/api/generate-content) · [Gemini 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai)
 
 ### 从 QQ 切换接口和模型
 
@@ -82,9 +82,9 @@ BOT_PERSONA_FILE=external/personal-bot/examples/qq-assistant.json
 
 ### 对话记忆与并发限制
 
-私聊或在已授权的群里 @ 卡比，可以接着上一句话继续聊。卡比能参考你在当前频道与它的最近四轮对话。如果 QQ 适配器提供了引用的正文，也会带上同频道引用中的最多 512 个字符。每个人的历史单独保存，私聊、群聊和不同模型的上下文彼此隔离。历史在内存保留 30 分钟；发送 `忘记聊天` 可清除自己在当前会话的历史。
+私聊或在已授权的群里 @ 卡比，可以接着上一句话继续聊。卡比能参考你在当前频道与它的最近四轮对话。如果 QQ 适配器提供了引用的正文，也会带上同频道引用中的最多 512 个字符。成功执行的 `/weather`、`/mcmod`、`/netping` 及脱敏后的 `/parcel`（仅保留单号末四位，绝不向模型传完整运单号）查询结果也会记入本人当前会话记忆，方便接着展开对话。每个人的历史单独保存，私聊、群聊和不同模型的上下文彼此隔离。历史在内存保留 30 分钟；发送 `忘记聊天` 可清除自己在当前会话的历史。
 
-每个进程最多同时处理 3 个业务请求。每名用户同时最多一个请求，两次开始时间至少相隔 5 秒。满额时即时提示稍后再试。每次模型调用以及每次快递查询（含缓存命中）都计入每天共用的 100 次额度。额度按 UTC 日界重置，进程重启重新计数。每次模型请求最多 2048 个输出 token。
+普通用户共享最多 3 个并发业务请求（主人保留独立并发槽位）。每名用户同时最多一个请求，两次开始时间至少相隔 5 秒。满额时即时提示稍后再试。每次模型调用以及每次快递查询（含缓存命中）都计入每天共用的 100 次额度。额度按 UTC 日界重置，进程重启重新计数。每次模型请求最多 2048 个输出 token。
 
 ## 外部工具指令（UApiPro）
 
@@ -114,5 +114,34 @@ pnpm install --frozen-lockfile
 ```
 
 在服务器上的私有目录独立创建生产环境文件，权限设为 600。用普通账号启动，例如 `node --env-file=/私有目录/qq-bot.env node_modules/koishi/bin.js start`（Node 26）。也可以用 systemd 的 `EnvironmentFile=` 与 `pnpm start`，将 `WorkingDirectory` 指向解压目录。先安装依赖再给运行进程注入密钥，避免安装脚本继承生产凭据。生产环境不需要开放 Koishi 入站端口。保留上一版解压目录即可切换代码回滚。
+
+## Docker 生产部署
+
+项目根目录已提供生产多阶段 [Dockerfile](Dockerfile)、[docker-compose.yml](docker-compose.yml) 与 [.dockerignore](.dockerignore)（基于 `deploy/koishi.yml`，无控制台、不暴露入站端口、以非 root `node` 用户（`uid=1000`）和只读根文件系统运行，并持久化挂载 `./data`）。
+
+在服务器上准备运行目录（如 `~/qq-bot`），创建权限 `600` 的 `.env` 和数据目录：
+
+```bash
+mkdir -p ~/qq-bot/data
+install -m 600 /dev/null ~/qq-bot/.env   # 填入生产环境变量
+```
+
+- **方式 A（服务器构建）**：将项目源码（不含 `.env`、`data/`、`node_modules/`）传到 `~/qq-bot` 后执行：
+
+  ```bash
+  sudo docker compose up -d --build
+  ```
+
+- **方式 B（本地构建镜像上传，服务器不放源码）**：在本地按服务器 `linux/amd64` 架构打包并导入服务器：
+
+  ```bash
+  # 本地构建并导出
+  docker build --platform linux/amd64 -t persona-bot:latest .
+  docker save persona-bot:latest | gzip > persona-bot-amd64.tar.gz
+
+  # 服务器导入并启动（需在 ~/qq-bot 放好 docker-compose.yml、.env 和 data/）
+  gunzip -c persona-bot-amd64.tar.gz | sudo docker load
+  sudo docker compose up -d --no-build
+  ```
 
 密钥只填写在受限文件或服务器密钥管理工具中。不要通过 QQ、角色卡、截图、控制台调试日志或 Git 传递密钥。若密钥曾进入代码仓库或上传包，到供应商后台撤销并重签。

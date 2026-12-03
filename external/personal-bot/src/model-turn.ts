@@ -34,14 +34,21 @@ async function readReply(response: Response): Promise<ProviderReply> {
   if (!reader) throw new PublicError('模型服务返回了空响应。')
   const chunks: Buffer[] = []
   let size = 0
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > responseByteLimit) throw new PublicError('模型服务返回的数据过大。')
-    chunks.push(Buffer.from(value))
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > responseByteLimit) {
+        await reader.cancel()
+        throw new PublicError('模型服务返回的数据过大。')
+      }
+      chunks.push(Buffer.from(value))
+    }
+    return JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
+  } finally {
+    reader.releaseLock()
   }
-  return JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
 }
 
 function visibleReply(reply: ProviderReply, protocol: string): string {

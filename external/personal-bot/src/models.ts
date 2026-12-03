@@ -61,10 +61,7 @@ export function modelConfig(choice?: ModelChoice) {
     || (protocol === 'gemini' && model.includes('/'))) {
     throw new PublicError('请在切换指令或 AI_MODEL 中填写有效的模型 ID。')
   }
-  // Keep the existing environment variable convention for configurations without keyEnv.
-  const legacyName = protocol === 'grok' ? 'xai' : protocol
-  const keyName = config.keyEnv || (protocol === 'openai-compatible' || protocol === 'responses'
-    ? 'AI_API_KEY' : legacyName.toUpperCase() + '_API_KEY')
+  const keyName = config.keyEnv || 'AI_API_KEY'
   if (!/^[A-Z][A-Z0-9_]*$/.test(keyName)) throw new PublicError('AI_KEY_ENV 或 keyEnv 应填写环境变量名。')
   const key = process.env[keyName]?.trim()
   if (!key) throw new PublicError('AI 服务密钥尚未配置，请联系管理员。')

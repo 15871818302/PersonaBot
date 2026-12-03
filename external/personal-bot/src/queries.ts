@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { assertPublicHost } from './media'
 import { PublicError } from './public-error'
 
 const defaultUapiBaseUrl = 'https://uapis.cn'
@@ -151,7 +152,7 @@ const needsPhone = new Set(['shunfeng', 'shunfengkuaiyun', 'zhongtong'])
 const recentShipments = new Map<string, { expires: number, result: Promise<string> }>()
 const trackingFailure = '噗哟～小包裹那边信号有点飘，核对好单号过会儿再来查吧！'
 
-async function queryShipment(com: string | undefined, num: string): Promise<string> {
+async function queryShipment(com: string | undefined, num: string): Promise<{ text: string, cacheable: boolean }> {
   try {
     const data = await uapiJson('/api/v1/misc/tracking/query', {
       tracking_number: num,
@@ -159,22 +160,28 @@ async function queryShipment(com: string | undefined, num: string): Promise<stri
     })
     if (typeof data?.tracking_number !== 'string' || data.tracking_number.toUpperCase() !== num
       || typeof data?.status !== 'string' || !Array.isArray(data?.tracks)) {
-      return trackingFailure
+      return { text: trackingFailure, cacheable: false }
     }
     const status = cleanText(data.status, 24) || '状态待更新'
     const carrierName = cleanText(data.carrier_name, 24)
     const carrierTag = carrierName ? `（${carrierName}）` : ''
     const tail = num.slice(-4)
     if (!data.tracks.length && (data.status_code === 'pending' || data.status_code === 'unknown')) {
-      return `噗哟！尾号 ${tail} 的包裹${carrierTag}还没看到物流轨迹呢，等小包裹跑起来再来找我吧～`
+      return {
+        text: `噗哟！尾号 ${tail} 的包裹${carrierTag}还没看到物流轨迹呢，等小包裹跑起来再来找我吧～`,
+        cacheable: true,
+      }
     }
     const latestTime = cleanText(data.tracks[0]?.time || data.completed_at, 32)
     const safeTime = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(latestTime)
       ? `\n最新记录 ${latestTime.replace('T', ' ')}` : ''
-    return `噗哟！卡比帮你在星际快递站瞄了一眼尾号 ${tail} 的包裹${carrierTag}，现在是「${status}」状态哦～★${safeTime}`
+    return {
+      text: `噗哟！卡比帮你在星际快递站瞄了一眼尾号 ${tail} 的包裹${carrierTag}，现在是「${status}」状态哦～★${safeTime}`,
+      cacheable: true,
+    }
   } catch (error) {
-    if (error instanceof PublicError) return error.message
-    return trackingFailure
+    if (error instanceof PublicError) return { text: error.message, cacheable: false }
+    return { text: trackingFailure, cacheable: false }
   }
 }
 
@@ -227,9 +234,19 @@ export async function track(first: string, second?: string): Promise<string> {
   const existing = recentShipments.get(cacheKey)
   if (existing) return existing.result
   if (recentShipments.size >= 256) return '噗哟！今天记的小包裹有点多，卡比脑袋装不下啦，过会儿再来！'
-  const result = queryShipment(com, num)
-  recentShipments.set(cacheKey, { expires: now + 30 * 60 * 1000, result })
-  return result
+  const promise = queryShipment(com, num).then(res => {
+    if (!res.cacheable && recentShipments.get(cacheKey)?.result === promise) {
+      recentShipments.delete(cacheKey)
+    }
+    return res.text
+  }, error => {
+    if (recentShipments.get(cacheKey)?.result === promise) {
+      recentShipments.delete(cacheKey)
+    }
+    throw error
+  })
+  recentShipments.set(cacheKey, { expires: now + 30 * 60 * 1000, result: promise })
+  return promise
 }
 
 const bgAliases: Record<string, string> = {
@@ -250,7 +267,8 @@ export function isMotouBgColor(value: string | undefined): boolean {
 
 function parseMotouBg(bgColor?: string): string | undefined {
   if (!bgColor || !bgColor.trim()) return undefined
-  const bg = bgAliases[bgColor.trim().toLowerCase()]
+  const key = bgColor.trim().toLowerCase()
+  const bg = Object.hasOwn(bgAliases, key) ? bgAliases[key] : undefined
   if (!bg) {
     throw new PublicError('噗哟？背景颜色只支持 white（白色）、black（黑色）或 transparent（透明）哦！')
   }
@@ -380,7 +398,7 @@ export async function searchMcMods(query: string, source?: string, type?: string
 function isPrivateOrReservedIpv4(host: string): boolean {
   const parts = host.split('.').map(Number)
   if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
-  const [a, b] = parts
+  const [a, b, c] = parts
   if (a === 0 || a === 10 || a === 127) return true
   if (a === 100 && b >= 64 && b <= 127) return true
   if (a === 169 && b === 254) return true
@@ -388,28 +406,42 @@ function isPrivateOrReservedIpv4(host: string): boolean {
   if (a === 192 && b === 168) return true
   if (a === 192 && b === 0) return true
   if (a === 198 && (b === 18 || b === 19)) return true
-  if (a >= 224) return true
-  return false
+  if (a === 198 && b === 51 && c === 100) return true
+  if (a === 203 && b === 0 && c === 113) return true
+  return a >= 224
 }
 
 function isValidPublicHost(raw: string): boolean {
-  if (!raw || raw.length > 253) return false
-  if (/[:/?#@\s]/.test(raw)) return false
-  const lower = raw.toLowerCase()
-  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
+  if (!raw || raw.length > 253 || /[:/?#@\s]/.test(raw)) return false
+  const lower = raw.toLowerCase().replace(/\.+$/, '')
+  if (!lower || lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')
     || lower.endsWith('.internal') || lower.endsWith('.arpa')) return false
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(lower)) return !isPrivateOrReservedIpv4(lower)
-  if (/^\d+$/.test(lower)) return false
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(lower)
+  const labels = lower.split('.')
+  if (labels.length === 4 && labels.every(part => /^\d+$/.test(part))) {
+    if (labels.some(part => (part.length > 1 && part.startsWith('0')) || Number(part) > 255)) return false
+    return !isPrivateOrReservedIpv4(lower)
+  }
+  if (labels.length < 2) return false
+  if (labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false
+  const tld = labels[labels.length - 1]
+  return /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld)
 }
 
+const invalidPublicHostReply = '噗哟！请填写正常的公网域名或公网 IP 呀（不能探测内网或本机地址哦），比如 /netping cn.bing.com ～'
+
 export async function networkPing(host: string): Promise<string> {
-  const cleanHost = typeof host === 'string' ? host.trim() : ''
+  const cleanHost = typeof host === 'string' ? host.trim().replace(/\.+$/, '') : ''
   if (!isValidPublicHost(cleanHost)) {
-    return '噗哟！请填写正常的公网域名或公网 IP 呀（不能探测内网或本机地址哦），比如 /netping cn.bing.com ～'
+    return invalidPublicHostReply
   }
 
   try {
+    try {
+      await assertPublicHost(cleanHost)
+    } catch (error) {
+      if (error instanceof PublicError) return invalidPublicHostReply
+      throw error
+    }
     const data = await uapiJson('/api/v1/network/ping', { host: cleanHost })
     if (typeof data?.avg !== 'number' || typeof data?.min !== 'number' || typeof data?.max !== 'number'
       || !Number.isFinite(data.avg) || !Number.isFinite(data.min) || !Number.isFinite(data.max)) {

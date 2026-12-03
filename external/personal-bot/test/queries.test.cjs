@@ -1,18 +1,22 @@
 const { afterEach, beforeEach, test } = require('node:test')
 const assert = require('node:assert/strict')
+const dns = require('node:dns').promises
 const { motou, motouFromAvatarUrl, networkPing, qqAvatarUrl, searchMcMods, track, weather } = require('../src/queries.ts')
 
 const originalFetch = global.fetch
+const originalLookup = dns.lookup
 const envNames = ['UAPI_API_KEY', 'UAPI_BASE_URL']
 const originalEnv = Object.fromEntries(envNames.map(key => [key, process.env[key]]))
 
 beforeEach(() => {
   process.env.UAPI_API_KEY = 'uapi-test-key'
   delete process.env.UAPI_BASE_URL
+  dns.lookup = async () => [{ address: '204.79.197.200', family: 4 }]
 })
 
 afterEach(() => {
   global.fetch = originalFetch
+  dns.lookup = originalLookup
   for (const [key, value] of Object.entries(originalEnv)) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -138,6 +142,8 @@ test('motou fetches GIF bytes with Bearer auth and validates GIF header and size
 
   await assert.rejects(motou('not-a-qq'), /5 到 13 位/)
   await assert.rejects(motou('10001', 'pink'), /white|black|transparent/)
+  await assert.rejects(motou('10001', 'constructor'), /white|black|transparent/)
+  await assert.rejects(motou('10001', 'toString'), /white|black|transparent/)
 
   global.fetch = async () => new Response('not a gif', { status: 200, headers: { 'Content-Type': 'text/plain' } })
   await assert.rejects(motou('10001'), /没捏成功/)
@@ -243,13 +249,39 @@ test('networkPing formats latency and blocks localhost, private IPs, and URLs', 
   assert.equal(requests, 1)
 
   for (const bad of [
-    'localhost', '127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1',
+    'localhost', 'localhost.', '127.0.0.1', '127.1', '127.0.1', '10.1', '169.254.43518',
+    '0177.0.0.1', '0x7f.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1',
     '169.254.169.254', '0.0.0.0', 'secret.local', 'db.internal',
     'https://cn.bing.com/path', 'cn.bing.com?x=1', '[::1]',
   ]) {
     assert.match(await networkPing(bad), /公网域名或公网 IP/, `expected rejection for ${bad}`)
   }
+  for (const records of [
+    [{ address: '127.0.0.1', family: 4 }],
+    [{ address: '::1', family: 6 }],
+    [{ address: '::ffff:127.0.0.1', family: 6 }],
+  ]) {
+    dns.lookup = async () => records
+    assert.match(await networkPing('rebind.example'), /公网域名或公网 IP/)
+  }
   assert.equal(requests, 1)
+})
+
+test('track does not cache transient failures', async () => {
+  let calls = 0
+  global.fetch = async () => {
+    calls++
+    if (calls === 1) return new Response(null, { status: 503 })
+    return Response.json({
+      tracking_number: 'YT55667788',
+      carrier_name: '圆通速递',
+      status: '运输中',
+      tracks: [{ time: '2026-12-03 10:00:00' }],
+    })
+  }
+  assert.match(await track('圆通', 'YT55667788'), /信号有点飘/)
+  assert.match(await track('圆通', 'YT55667788'), /运输中/)
+  assert.equal(calls, 2)
 })
 
 test('oversized JSON responses cancel streaming and never leak upstream errors', async () => {
